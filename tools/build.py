@@ -22,10 +22,15 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 _tc_env = os.environ.get("ORBIT_TOOLCHAIN")
 if _tc_env:
     TOOLCHAIN = pathlib.Path(_tc_env)
-elif (ROOT.parent / "HomeBrew" / "_toolchain").exists():
-    TOOLCHAIN = ROOT.parent / "HomeBrew" / "_toolchain"
 else:
-    TOOLCHAIN = ROOT.parent / "_toolchain"
+    TOOLCHAIN = next(
+        (p for p in (
+            ROOT.parent / "HomeBrew" / "_toolchain",
+            ROOT.parent.parent / "HomeBrew" / "_toolchain",
+            ROOT.parent / "_toolchain",
+        ) if p.exists()),
+        ROOT.parent.parent / "HomeBrew" / "_toolchain",
+    )
 SDK = TOOLCHAIN / "sdk1440"
 CLANG_BIN = TOOLCHAIN / "msys64" / "clang64" / "bin"
 ORBIT_TC = TOOLCHAIN / "orbit"
@@ -374,9 +379,16 @@ def main():
         src_zip = DEPS_CACHE / "PPSA99177.zip"
         dst_zip = ORBIT_TC / "PPSA99177_1440.zip"
         elf_bytes = store_elf.read_bytes()
+        ver_match = re.search(r'#define\s+ORBIT_VERSION\s+"([^"]+)"', (ROOT / "backend" / "orbit.h").read_text())
+        ver_bytes = ((ver_match.group(1) if ver_match else "1.0.0") + "\n").encode("utf-8")
         with zipfile.ZipFile(src_zip, "r") as zin, zipfile.ZipFile(dst_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zout:
             for item in zin.infolist():
-                zout.writestr(item, elf_bytes if item.filename == "PPSA99177/orbit/orbit_store.elf" else zin.read(item.filename))
+                if item.filename == "PPSA99177/orbit/orbit_store.elf":
+                    zout.writestr(item, elf_bytes)
+                elif item.filename == "PPSA99177/orbit/version.txt":
+                    zout.writestr(item, ver_bytes)
+                else:
+                    zout.writestr(item, zin.read(item.filename))
         print(f"[tv] repackaged {dst_zip} ({dst_zip.stat().st_size:,} bytes)")
 
 

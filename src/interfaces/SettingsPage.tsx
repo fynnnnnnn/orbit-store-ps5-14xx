@@ -1,4 +1,3 @@
-import { SupportPanel } from "../Support";
 import { VikingAccount } from "../VikingAccount";
 // Shared settings categories in all four layouts; Store hosts this page in its App settings dialog.
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -33,7 +32,6 @@ export type SettingsSection =
   | "viking"
   | "payload"
   | "autostart"
-  | "support"
   | "diagnostics";
 
 export const settingsGroups: { label: string; sections: { id: SettingsSection; label: string; glyph: GlyphName }[] }[] = [
@@ -47,7 +45,6 @@ export const settingsGroups: { label: string; sections: { id: SettingsSection; l
     { id: "catalogue", label: /* i18n */ "Game catalogue", glyph: "refresh" },
     { id: "updates", label: /* i18n */ "Updates & startup", glyph: "update" },
     { id: "diagnostics", label: /* i18n */ "Diagnostics & about", glyph: "bug" },
-    { id: "support", label: /* i18n */ "Support Orbit", glyph: "heart" },
   ] },
 ];
 const aliases: Partial<Record<SettingsSection, SettingsSection>> = {
@@ -146,7 +143,6 @@ export function SettingsPage({
     catalogue: <CatalogueUpdates />,
     updates: updatePanels,
     diagnostics: <><dl className="update-versions"><div><dt>{t("Download service")}</dt><dd>{system?.version || t("Unknown")}</dd></div></dl><Diagnostics /></>,
-    support: <SupportPanel />,
   };
   return (
     <section className="settings-page" aria-label={t("Settings")}>

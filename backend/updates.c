@@ -16,8 +16,8 @@
 #include <time.h>
 #include <unistd.h>
 
-#define FEED "https://raw.githubusercontent.com/saawant12/orbit-store-ps5/main/payloads.json"
-#define RELEASE_BASE "https://github.com/saawant12/orbit-store-ps5/releases/download/"
+#define FEED "https://raw.githubusercontent.com/fynnnnnnn/orbit-store-ps5-14xx/main/payloads.json"
+#define RELEASE_BASE "https://github.com/fynnnnnnn/orbit-store-ps5-14xx/releases/download/"
 #define AUTO_CHECK_INTERVAL (6 * 60 * 60)
 #define FIRST_CHECK_DELAY (10 * 60) /* Update notifications' first check, after Orbit starts. */
 #define MAX_ELF (64 * 1024 * 1024)

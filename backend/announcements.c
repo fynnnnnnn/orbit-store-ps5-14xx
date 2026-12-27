@@ -1,21 +1,33 @@
-/* Upstream announcements feed (which displayed the archived/sunset popup) is disabled in this
- * 14.00+ community fork. Any previously cached announcements.json in the state directory is
- * cleared on startup so stale notices never reappear. */
+/* Announcements posted in this fork's public announcements.json. Read at most hourly in the
+ * background; HTTP 404 (no file in the repo) shows nothing and removes any cached copy. A
+ * one-time migration marker wipes any old upstream sunset notice even while offline. */
 #define _POSIX_C_SOURCE 200809L
 #include "orbit.h"
 #include "announcements.h"
+#include "ca.h"
+#include <curl/curl.h>
 #include <ctype.h>
+#include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
+#define ANNOUNCEMENTS_URL "https://raw.githubusercontent.com/fynnnnnnn/orbit-store-ps5-14xx/main/announcements.json"
+#define FEED_MARKER "announcements-14xx-v1"
 #define MAX_FEED 65536
 #define MAX_ANNOUNCEMENTS 10
 #define MAX_LANGUAGES 32
 #define TITLE_LIMIT 120
 #define MESSAGE_LIMIT 600
+#define REFRESH (60 * 60)
 static pthread_mutex_t announcements_lock = PTHREAD_MUTEX_INITIALIZER;
-static bool cleared;
+static char saved[MAX_FEED + 1];
+static time_t checked;
+static bool loaded;
+static bool refreshing;
+static bool worker_started;
+static pthread_t worker;
 
 static bool text_ok(const cJSON *v, size_t limit, bool required) {
     if (!v) return !required;
@@ -124,16 +136,97 @@ cJSON *announcements_parse(const char *json, time_t now, const char *version) {
     cJSON_Delete(feed);
     return list;
 }
-void announcements_stop(void) {}
+static bool valid(const char *json) {
+    cJSON *feed = json ? cJSON_Parse(json) : NULL;
+    bool ok = cJSON_IsArray(cJSON_GetObjectItemCaseSensitive(feed, "announcements"));
+    cJSON_Delete(feed);
+    return ok;
+}
+static const char *feed_url(void) {
+#ifdef ORBIT_TEST
+    const char *url = getenv("ORBIT_TEST_ANNOUNCEMENTS_URL");
+    if (url && !strncmp(url, "http://127.0.0.1:", 17)) return url;
+#endif
+    return ANNOUNCEMENTS_URL;
+}
+typedef struct { char data[MAX_FEED + 1]; size_t size; } Buffer;
+static size_t collect(void *data, size_t a, size_t b, void *ctx) {
+    Buffer *buf = ctx; if (a && b > MAX_FEED / a) return 0;
+    size_t n = a * b; if (n > MAX_FEED - buf->size) return 0;
+    memcpy(buf->data + buf->size, data, n); buf->size += n; buf->data[buf->size] = 0; return n;
+}
+static void *refresh(void *unused) {
+    (void)unused;
+    static Buffer b; b.size = 0; b.data[0] = 0; CURL *c = curl_easy_init(); long status = 0;
+    if (c) {
+        const char *url = feed_url();
+        struct curl_blob ca = {(void *)orbit_ca, sizeof orbit_ca - 1, CURL_BLOB_COPY};
+        curl_easy_setopt(c, CURLOPT_URL, url); curl_easy_setopt(c, CURLOPT_CAINFO_BLOB, &ca);
+        curl_easy_setopt(c, CURLOPT_PROTOCOLS_STR, strncmp(url, "https://", 8) ? "http" : "https");
+        curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 0L);
+        curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 3L); curl_easy_setopt(c, CURLOPT_TIMEOUT, 6L);
+        curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L); curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, collect);
+        curl_easy_setopt(c, CURLOPT_WRITEDATA, &b); curl_easy_setopt(c, CURLOPT_USERAGENT, "Orbit-Store/" ORBIT_VERSION);
+        CURLcode rc = curl_easy_perform(c); curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status); curl_easy_cleanup(c);
+        pthread_mutex_lock(&announcements_lock);
+        if (rc == CURLE_OK && status == 404) { saved[0] = 0; unlinkat(orbit.state_fd, "announcements.json", 0); }
+        if (rc == CURLE_OK && status == 200 && !memchr(b.data, 0, b.size) && valid(b.data)) {
+            snprintf(saved, sizeof saved, "%s", b.data);
+            int fd = openat(orbit.state_fd, "announcements.json.tmp", O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+            if (fd >= 0) {
+                bool ok = write(fd, saved, strlen(saved)) == (ssize_t)strlen(saved);
+                close(fd);
+                if (ok) renameat(orbit.state_fd, "announcements.json.tmp", orbit.state_fd, "announcements.json");
+            }
+        }
+        pthread_mutex_unlock(&announcements_lock);
+    }
+    pthread_mutex_lock(&announcements_lock);
+    refreshing = false;
+    pthread_mutex_unlock(&announcements_lock);
+    return NULL;
+}
+void announcements_stop(void) {
+    if (worker_started) pthread_join(worker, NULL);
+    worker_started = false;
+}
 cJSON *announcements_status(void) {
     pthread_mutex_lock(&announcements_lock);
-    if (!cleared) {
-        cleared = true;
-        if (orbit.state_fd >= 0) unlinkat(orbit.state_fd, "announcements.json", 0);
+    if (!loaded) {
+        loaded = true;
+        int mfd = openat(orbit.state_fd, FEED_MARKER, O_RDONLY | O_NOFOLLOW);
+        if (mfd < 0) {
+            /* First run on the 14.xx feed: remove any cached upstream sunset notice. */
+            unlinkat(orbit.state_fd, "announcements.json", 0);
+            int cfd = openat(orbit.state_fd, FEED_MARKER, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+            if (cfd >= 0) close(cfd);
+        } else {
+            close(mfd);
+            int fd = openat(orbit.state_fd, "announcements.json", O_RDONLY | O_NOFOLLOW);
+            if (fd >= 0) {
+                static char b[MAX_FEED + 2]; ssize_t n = read(fd, b, sizeof b - 1); close(fd);
+                if (n > 0 && n <= MAX_FEED) { b[n] = 0; if (valid(b)) snprintf(saved, sizeof saved, "%s", b); }
+            }
+        }
     }
-    pthread_mutex_unlock(&announcements_lock);
+    time_t now = time(NULL);
+    if (!refreshing && (!checked || now < checked || now - checked >= REFRESH)) {
+        if (worker_started) pthread_join(worker, NULL);
+        worker_started = false;
+        checked = now;
+        pthread_attr_t attr;
+        if (!pthread_attr_init(&attr)) {
+            refreshing = true;
+            int rc = pthread_attr_setstacksize(&attr, ORBIT_THREAD_STACK);
+            if (!rc) rc = pthread_create(&worker, &attr, refresh, NULL);
+            pthread_attr_destroy(&attr);
+            worker_started = !rc;
+            if (rc) refreshing = false;
+        }
+    }
     cJSON *o = cJSON_CreateObject();
-    cJSON_AddItemToObject(o, "announcements", cJSON_CreateArray());
-    cJSON_AddBoolToObject(o, "refreshing", false);
+    cJSON_AddItemToObject(o, "announcements", announcements_parse(saved, now, ORBIT_VERSION));
+    cJSON_AddBoolToObject(o, "refreshing", refreshing);
+    pthread_mutex_unlock(&announcements_lock);
     return o;
 }

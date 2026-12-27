@@ -18,8 +18,8 @@
 #include <time.h>
 #include <unistd.h>
 
-#define FEED "https://raw.githubusercontent.com/saawant12/orbit-store-ps5/main/tv-app.json"
-#define RELEASE_BASE "https://github.com/saawant12/orbit-store-ps5/releases/download/"
+#define FEED "https://raw.githubusercontent.com/fynnnnnnn/orbit-store-ps5-14xx/main/tv-app.json"
+#define RELEASE_BASE "https://github.com/fynnnnnnn/orbit-store-ps5-14xx/releases/download/"
 #define ASSET_HOST "https://release-assets.githubusercontent.com/"
 #define NAME "PPSA99177.ffpkg"
 #define HOMEBREW "/data/homebrew"

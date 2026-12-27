@@ -484,7 +484,9 @@ int autoboot_install(const unsigned char *image, size_t length, const char *vers
 int autoboot_sync(const unsigned char *image, size_t length) {
     char saved[64];
     autoboot_saved_version(saved, sizeof saved);
-    if (image && *saved && orbit_version_compare(saved, ORBIT_VERSION) > 0) {
+    /* Treat the old upstream 1.9.7 build as pre-fork so 1.0.x cleanly replaces it. */
+    bool legacy_upstream = !strcmp(saved, "1.9.7");
+    if (image && *saved && !legacy_upstream && orbit_version_compare(saved, ORBIT_VERSION) > 0) {
         printf("Orbit: keeping the newer saved copy (%s); this session runs %s.\n", saved,
                ORBIT_VERSION);
         image = NULL;

@@ -570,7 +570,7 @@ static enum MHD_Result route(struct MHD_Connection *c, const char *url, const ch
         cJSON_AddBoolToObject(o, "pairNotificationAvailable", true);
 #endif
         cJSON_AddBoolToObject(o, "consoleValidated", false);
-        cJSON_AddStringToObject(o, "targetFirmware", "12.60 / Relapse");
+        cJSON_AddStringToObject(o, "targetFirmware", "14.00+");
         char firmware[16];
         firmware_text(orbit.firmware, firmware, sizeof firmware);
         if (*firmware) cJSON_AddStringToObject(o, "firmware", firmware);

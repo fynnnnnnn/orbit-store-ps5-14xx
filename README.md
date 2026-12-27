@@ -22,9 +22,11 @@ Unofficial community build. Not a product of Sony, and not affiliated with the o
 - **Updated catalogue (`backend/catalog.c`):** Bundles `catalogue-r131` (3,125 games, 6,765 releases, 670 add-ons) and
   points live refreshes (**App settings → Game catalogue → Refresh catalogue**) to
   `https://raw.githubusercontent.com/S0niSucks/orbit-store-ps5/main/catalogue-v8.enc`.
-- **No sunset/archived popup (`backend/announcements.c`):** Removed the upstream `saawant12` announcements fetch that
-  showed the "project winding down / archived" popup at startup, and automatically clears any cached
-  `announcements.json` on the console.
+- **Own update, TV-app & announcement feeds (`backend/updates.c`, `backend/tvapp.c`, `backend/announcements.c`):**
+  Pointed all feeds to `fynnnnnnn/orbit-store-ps5-14xx` with own `1.0.x` versioning (`ORBIT_VERSION`) so the in-app
+  updater can never overwrite the console with an incompatible upstream SDK v0.43 build, and any stale upstream sunset
+  notice is cleared automatically.
+- **Cleanup:** Removed the upstream funding/donation fetcher & UI (`backend/support.c`) and legacy v0.6 notice.
 
 ## Releases & Downloads
 
@@ -78,7 +80,7 @@ Then open Orbit Store via the **Orbit Store** tile in the **Media** tab, or at `
 
 ## Build from source (Windows, without WSL or Docker)
 
-The build uses portable tools in `..\HomeBrew\_toolchain` (or set `ORBIT_TOOLCHAIN`):
+The build uses portable tools in `..\..\HomeBrew\_toolchain` (or set `ORBIT_TOOLCHAIN`):
 
 - `msys64` — Clang / LLD / LLVM tools
 - `sdk1440` — [ps5-payload-dev/sdk](https://github.com/ps5-payload-dev/sdk) with 14.00–14.42 `crt1.o` and `prospero-lld.exe`
@@ -88,10 +90,15 @@ The build uses portable tools in `..\HomeBrew\_toolchain` (or set `ORBIT_TOOLCHA
 ```powershell
 npm.cmd ci                        # once: installs React/Vite web UI dependencies
 python tools\build.py --ui        # builds web UI, embeds catalogue & compiles orbit_store.elf
-python tools\verify.py            # checks 14.xx offsets, DT_NEEDED and SHA-256
+python tools\verify.py            # checks 14.xx offsets, own feeds, DT_NEEDED and SHA-256
 ```
 
-Pass `--pack-tv` to also repackage `PPSA99177_1440.zip` with the new `orbit_store.elf`.
+Pass `--pack-tv` to also repackage `PPSA99177_1440.zip` with the new `orbit_store.elf`, or run a full one-click
+build + check + push + GitHub release via:
+
+```powershell
+.\tools\publish.ps1 -Version 1.0.2 -Message "Release notes"
+```
 
 ## Safety
 

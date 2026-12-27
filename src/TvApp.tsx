@@ -4,7 +4,7 @@ import { bytes } from "./types";
 import { t } from "./i18n";
 import { rich } from "./Rich";
 const releasesUrl =
-  "https://github.com/saawant12/orbit-store-ps5/releases/latest";
+  "https://github.com/fynnnnnnn/orbit-store-ps5-14xx/releases/latest";
 import type { TvAppStatus as Status } from "./updateStatus";
 const installedLabel = (status: Status) =>
   status.installed === "orbit"

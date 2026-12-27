@@ -1,4 +1,3 @@
-import { SupportEntry } from "./Support";
 import { VikingAccount } from "./VikingAccount";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { CatalogueUpdates } from "./CatalogueUpdates";
@@ -319,7 +318,6 @@ export function AutoStart({
           <ArchiveAccount />
           <VikingAccount />
           <CatalogueUpdates />
-          <SupportEntry />
           <Diagnostics />
           <PayloadManagers system={system} auto={auto} />
           <StartAutomatically auto={auto} />

@@ -17,7 +17,6 @@ import { Select } from "./Select";
 import { BrowserNotice } from "./BrowserNotice";
 import { UpdateNotice } from "./UpdateNotice";
 import { AnnouncementNotice } from "./AnnouncementNotice";
-import { NativeAppNotice } from "./NativeAppNotice";
 import { Loader } from "./Loader";
 import { DownloadRetrySettings } from "./DownloadRetrySettings";
 import { DownloadConnections, DownloadLimit } from "./DownloadLimit";
@@ -409,10 +408,6 @@ export default function App() {
   // controls. Each interface only arranges them.
   const noticesNode = (
     <>
-      <NativeAppNotice
-        version={orbit.system?.version}
-        hidden={autoOpen || pairOpen || sourcesOpen || storageOpen || notificationsOpen || zeroOpen}
-      />
       <UpdateNotice
         enabled={!!orbit.system?.paired && orbit.system.platform !== "desktop"}
         hidden={autoOpen || pairOpen || sourcesOpen || storageOpen || notificationsOpen || zeroOpen}
