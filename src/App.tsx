@@ -9,6 +9,7 @@ import { GameRail, type RailMemory } from "./GameRail";
 import { placeOf, restorePlace, type Place } from "./returnPlace";
 import { Details } from "./Details";
 import { Downloads } from "./Downloads";
+import { Homebrew, useHomebrew } from "./Homebrew";
 import { Library } from "./Library";
 import { useLibrary } from "./useLibrary";
 import { StorageOverview } from "./LibraryActions";
@@ -75,8 +76,9 @@ export default function App() {
     };
   }, [handoffHash, orbit.refresh]);
   const [tab, setTab] = useState<
-      "Discover" | "Browse" | "Add-ons" | "Library" | "Downloads"
+      "Discover" | "Browse" | "Add-ons" | "Homebrew" | "Library" | "Downloads"
     >("Discover"),
+    [homebrewId, setHomebrewId] = useState<string | null>(null),
     [gameId, setGameId] = useState<string | null>(() =>
       new URLSearchParams(window.location.search).get("game"),
     ),
@@ -157,8 +159,9 @@ export default function App() {
   const [heroFavoriteError, setHeroFavoriteError] = useState("");
   const library = useLibrary(
     !!orbit.system?.paired,
-    tab === "Library" || storageOpen || settingsPage === "storage",
+    tab === "Library" || tab === "Homebrew" || storageOpen || settingsPage === "storage",
   );
+  const homebrew = useHomebrew(tab === "Homebrew");
   const collectionStates = useMemo(
     () =>
       new Map(
@@ -202,6 +205,7 @@ export default function App() {
     return () => document.documentElement.classList.remove("details-open");
   }, [detailsOpen]);
   const search = useRef<HTMLInputElement>(null),
+    homebrewSearch = useRef<HTMLInputElement>(null),
     returnTo = useRef(""),
     returnAt = useRef<Place | null>(null);
   const rails = useRef<Record<string, RailMemory>>({
@@ -235,6 +239,7 @@ export default function App() {
     else if (zeroOpen) setZeroOpen(false);
     else if (autoOpen || settingsPage) closeSettings();
     else if (game) setGameId(null);
+    else if (tab === "Homebrew" && homebrewId) setHomebrewId(null);
     else if (tab === "Add-ons" && addonBase) { setGameId(addonBase); setTab("Browse"); setAddonBase(""); }
     else if (tab !== "Discover") {
       setTab("Discover");
@@ -243,7 +248,7 @@ export default function App() {
         first?.focus({ preventScroll: true });
       });
     }
-  }, [game, tab, addonBase, storageOpen, notificationsOpen, zeroOpen, autoOpen, settingsPage, pairOpen, savedOpen, sourcesOpen, closeSettings]);
+  }, [game, tab, addonBase, homebrewId, storageOpen, notificationsOpen, zeroOpen, autoOpen, settingsPage, pairOpen, savedOpen, sourcesOpen, closeSettings]);
   const consoleBrowser =
     orbit.system?.platform === "ps5" && !!orbit.system.localSessionAvailable;
   useController(back, consoleBrowser);
@@ -375,6 +380,7 @@ export default function App() {
   function go(next: typeof tab) {
     setHandoff(null);
     setGameId(null);
+    if (next !== "Homebrew") setHomebrewId(null);
     setSettingsPage(null);
     setTab(next);
     setDownloadTarget(null);
@@ -397,6 +403,11 @@ export default function App() {
     setDownloadTarget(id || null);
   }
   function showSearch() {
+    if (tab === "Homebrew") {
+      setHomebrewId(null);
+      requestAnimationFrame(() => homebrewSearch.current?.focus());
+      return;
+    }
     go(addonsPage ? "Add-ons" : "Browse");
     requestAnimationFrame(() => search.current?.focus());
   }
@@ -464,6 +475,7 @@ export default function App() {
   const sourceSetupNode =
     tab !== "Downloads" &&
     tab !== "Library" &&
+    tab !== "Homebrew" &&
     orbit.sources &&
     !orbit.sources.acknowledged ? (
       <section className="page source-setup">
@@ -760,6 +772,23 @@ export default function App() {
       consoleBrowser={consoleBrowser}
     />
   );
+  const homebrewNode = (
+    <Homebrew
+      model={homebrew}
+      selectedId={homebrewId}
+      setSelectedId={setHomebrewId}
+      drives={orbit.storage}
+      preferredDrive={orbit.system?.preferredStorage || ""}
+      jobs={orbit.jobs}
+      libraryGames={library.stale ? [] : library.snapshot?.games || []}
+      isPaired={!!orbit.system?.paired}
+      paired={paired}
+      openDownload={openDownload}
+      openLibrary={openLibrary}
+      onQueued={() => orbit.refresh()}
+      searchRef={homebrewSearch}
+    />
+  );
   const downloadsNode = !orbit.system?.paired ? (
     <section className="page">
       <h1>{t("Downloads")}</h1>
@@ -954,6 +983,7 @@ export default function App() {
             browseControls: browseControlsNode,
             browseEmpty: browseEmptyNode,
             library: libraryNode,
+            homebrew: homebrewNode,
             downloads: downloadsNode,
           }}
         />
@@ -991,7 +1021,7 @@ export default function App() {
         {!game && (
           <>
             <nav className="main-nav" aria-label={t("Main navigation")}>
-              {(["Discover", "Browse", "Add-ons", "Library", "Downloads"] as const).map(
+              {(["Discover", "Browse", "Add-ons", "Homebrew", "Library", "Downloads"] as const).map(
                 (name) => (
                   <button
                     key={name}
@@ -1191,6 +1221,8 @@ export default function App() {
               browseEmptyNode
             )}
           </section>
+        ) : tab === "Homebrew" ? (
+          homebrewNode
         ) : tab === "Library" ? (
           libraryNode
         ) : (
@@ -1204,9 +1236,9 @@ export default function App() {
         <div className="controller-hints">
           <span>
             <b>×</b>
-            {!game && tab !== "Downloads" && tab !== "Library" ? t("Open game") : t("Select")}
+            {!game && tab !== "Downloads" && tab !== "Library" && tab !== "Homebrew" ? t("Open game") : t("Select")}
           </span>
-          {!game && (tab === "Browse" || addonsPage) && (
+          {!game && (tab === "Browse" || addonsPage || tab === "Homebrew") && (
             <button onClick={showSearch}>
               <b>△</b>
               {t("Search")}
@@ -1219,7 +1251,7 @@ export default function App() {
               {t("Tabs")}
             </span>
           )}
-          {game && (
+          {(game || (tab === "Homebrew" && homebrewId)) && (
             <button onClick={back}>
               <b>○</b>
               {t("Back")}

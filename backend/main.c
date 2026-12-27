@@ -1,4 +1,5 @@
 #include "orbit.h"
+#include "homebrew.h"
 #include "bundle.h"
 #include "packages.h"
 #include "receive.h"
@@ -419,6 +420,7 @@ int main(int argc, char **argv) {
     diagnostics_stage("startup", "started", 0);
     diagnostics_stage("catalogue-cache", "started", 0);
     catalog_load_cache();
+    homebrew_load_cache();
     diagnostics_stage("catalogue-cache", "ok", 0);
     diagnostics_stage("https", "started", 0);
     int startup_result = curl_global_init(CURL_GLOBAL_DEFAULT);
@@ -542,6 +544,8 @@ int main(int argc, char **argv) {
     diagnostics_stage("catalogue", startup_result ? "error" : "ok", startup_result);
     if (startup_result)
         puts("Catalogue refresh could not start; the saved catalogue remains available.");
+    if (homebrew_start())
+        puts("Homebrew worker could not start; cached homebrew remains available.");
     diagnostics_stage("updates", "started", 0);
     startup_result = updates_start();
     diagnostics_stage("updates", startup_result ? "error" : "ok", startup_result);
@@ -620,6 +624,7 @@ int main(int argc, char **argv) {
     library_stop();
     kraken_stop();
     updates_stop();
+    homebrew_stop();
     catalog_stop();
     for (unsigned i = 0; i < orbit.worker_count; i++) pthread_join(orbit.workers[i], NULL);
     ntfy_stop(); /* after the workers, the last to queue a notification */

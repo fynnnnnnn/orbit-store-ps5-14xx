@@ -102,6 +102,8 @@ static cJSON *job_json(const Job *j, bool private_fields) {
         cJSON_AddStringToObject(o, "sourceId", "link");
         cJSON_AddStringToObject(o, "linkHost", host);
         cJSON_AddBoolToObject(o, "canReplaceLink", job_can_replace_link(j));
+    } else if (!strcmp(j->release.source, "homebrew")) {
+        cJSON_AddStringToObject(o, "sourceId", "homebrew");
     }
     cJSON_AddStringToObject(o, "delivery", j->delivery[0] ? j->delivery : "direct");
     S("deliveryPhase", delivery_phase);

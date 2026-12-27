@@ -20,7 +20,7 @@
 /* Connections per download: the setting's range (1–64), and its default. */
 #define ORBIT_MAX_RANGES 64
 #define ORBIT_DEFAULT_CONNECTIONS 8
-#define ORBIT_VERSION "1.1.0"
+#define ORBIT_VERSION "1.2.0"
 #define ORBIT_SOURCE_NOTICE_VERSION 1
 #define ORBIT_SOURCE_ARCHIVE 1U
 #define ORBIT_SOURCE_VIKINGFILE 2U
@@ -264,6 +264,9 @@ int job_create_captured_locked(const Release *release, const Storage *destinatio
 int job_create_link_locked(const Release *release, const Storage *destination,
                            const char *etag, const char *modified, char *error,
                            size_t cap, Job **result);
+/* A community homebrew app from prosperostore.net (homebrew.c). */
+int job_create_homebrew_locked(const Release *release, const char *storage_id,
+                               char *error, size_t cap, Job **result);
 /* A paused or failed link download that can take a fresh link and keep its partial. */
 bool job_can_replace_link(const Job *job);
 int job_replace_link_locked(Job *job, const Release *release, const char *etag,

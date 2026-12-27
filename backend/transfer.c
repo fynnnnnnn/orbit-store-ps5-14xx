@@ -9,6 +9,7 @@
 #include "extract.h"
 #include <openssl/crypto.h>
 #include "provider_network.h"
+#include "homebrew.h"
 #include "links.h"
 #include "transfer_writer.h"
 #include <curl/curl.h>
@@ -74,12 +75,15 @@ typedef struct Transfer {
 #define TORBOX_SERVER_TRIES 3
 static bool torbox(const Transfer *t) { return !strcmp(t->job->delivery, "torbox"); }
 static bool pasted_link(const Transfer *t) { return !torbox(t) && !strcmp(t->release->source, "link"); }
-static bool guarded(const Transfer *t) { return torbox(t) || pasted_link(t) || provider_browser_source(t->release->source); }
+static bool homebrew_source(const Transfer *t) { return !torbox(t) && !strcmp(t->release->source, "homebrew"); }
+static bool guarded(const Transfer *t) { return torbox(t) || pasted_link(t) || homebrew_source(t) || provider_browser_source(t->release->source); }
 static bool address_allowed(const Transfer *t, const char *url) {
-    /* A pasted link may lead to any https host; the socket guard still refuses
-     * this console's own network on every connection. */
-    return torbox(t) ? debrid_transfer_url_allowed(url) : pasted_link(t) ? link_url_allowed(url)
-                                                                  : provider_transfer_url_allowed(url);
+    /* A pasted link may lead to any https host; homebrew is restricted to GitHub
+     * release hosts; the socket guard still refuses this console's own network. */
+    return torbox(t) ? debrid_transfer_url_allowed(url)
+         : pasted_link(t) ? link_url_allowed(url)
+         : homebrew_source(t) ? homebrew_transfer_url_allowed(url)
+         : provider_transfer_url_allowed(url);
 }
 static double seconds(void) {
     struct timespec t;
@@ -267,6 +271,9 @@ static size_t headers(char *s, size_t a, size_t b, void *arg) {
             if (pasted_link(t))
                 copy_text(t->error, sizeof t->error, "The link stopped working. It may have expired: "
                           "choose Replace link and paste a fresh one. Your partial file is kept.");
+            else if (homebrew_source(t))
+                copy_text(t->error, sizeof t->error, "The GitHub release file could not be downloaded. "
+                          "Refresh Homebrew and try again.");
             else copy_text(t->error, sizeof t->error, torbox(t)
                 ? "TorBox rejected the download link. Resume to request a fresh link. Your partial file is kept."
                 : "The saved download link was rejected. Choose Refresh download link to verify with the provider again. Your partial file is kept.");

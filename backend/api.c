@@ -1,5 +1,6 @@
 #include "assets.h"
 #include "orbit.h"
+#include "homebrew.h"
 #include "catalog_view.h"
 #include "packages.h"
 #include "archive_account.h"
@@ -609,6 +610,16 @@ static enum MHD_Result route(struct MHD_Connection *c, const char *url, const ch
     }
     if (get && !strcmp(url, "/api/v1/catalog/updates"))
         return json_response(c, 200, catalog_status());
+    if (get && !strcmp(url, "/api/v1/homebrew"))
+        return json_response(c, 200, homebrew_list_json(true));
+    if (get && !strncmp(url, "/api/v1/homebrew/apps/", 22)) {
+        char e[256] = {0};
+        int code = 200;
+        const char *refresh = MHD_lookup_connection_value(c, MHD_GET_ARGUMENT_KIND, "refresh");
+        bool force = refresh && (!strcmp(refresh, "1") || !strcmp(refresh, "true"));
+        cJSON *o = homebrew_detail(url + 22, force, &code, e, sizeof e);
+        return o ? json_response(c, (unsigned)code, o) : error(c, (unsigned)code, e);
+    }
     if (get && (!strcmp(url, "/api/v1/catalog") || !strcmp(url, "/api/v1/addons")))
         return catalog_response(c, !strcmp(url, "/api/v1/addons"));
     if (get && !strcmp(url, "/api/v1/sources")) {
@@ -1153,6 +1164,30 @@ static enum MHD_Result route(struct MHD_Connection *c, const char *url, const ch
             cJSON_Delete(input);
             return code == 202 ? json_response(c, 202, catalog_status())
                                : error(c, (unsigned)code, *e ? e : "Expected refresh action.");
+        }
+        if (post && !strcmp(url, "/api/v1/homebrew")) {
+            char e[256] = {0}, job_id[24] = {0};
+            const char *action = json_text(input, "action");
+            if (!strcmp(action, "refresh")) {
+                cJSON_Delete(input);
+                int code = homebrew_refresh(e, sizeof e);
+                return code == 202 ? json_response(c, 202, homebrew_list_json(false))
+                                   : error(c, (unsigned)code, e);
+            }
+            if (!strcmp(action, "download")) {
+                int code = homebrew_download(json_text(input, "id"),
+                                             json_text(input, "storageId"),
+                                             e, sizeof e, job_id, sizeof job_id);
+                cJSON_Delete(input);
+                if (code == 201) {
+                    cJSON *o = cJSON_CreateObject();
+                    cJSON_AddStringToObject(o, "id", job_id);
+                    return json_response(c, 201, o);
+                }
+                return error(c, (unsigned)code, e);
+            }
+            cJSON_Delete(input);
+            return error(c, 400, "Expected refresh or download action.");
         }
         if (get && !strcmp(url, "/api/v1/updates"))
             return json_response(c, 200, updates_status());

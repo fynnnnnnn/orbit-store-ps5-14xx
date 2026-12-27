@@ -4,6 +4,7 @@
 #include "catalog_view.h"
 #include "ca.h"
 #include "orbit.h"
+#include "homebrew.h"
 #include "links.h"
 #include <ctype.h>
 #include <curl/curl.h>
@@ -203,6 +204,15 @@ int release_parse(const cJSON *x, Release *r, bool diagnostic) {
         if ((contents && !r->archive_unverified) || (extracted && !cJSON_IsNull(extracted)) ||
             cJSON_GetObjectItemCaseSensitive(x, "requirements")) return -1;
         return diagnostic && link_release_valid(r) ? 0 : -1;
+    }
+    /* A community homebrew release from prosperostore.net: only ever from the saved queue. */
+    if (!strcmp(r->source, "homebrew")) {
+        const cJSON *contents = cJSON_GetObjectItemCaseSensitive(x, "archiveContents");
+        const cJSON *extracted = cJSON_GetObjectItemCaseSensitive(x, "extractedBytes");
+        r->archive_unverified = cJSON_IsString(contents) && !strcmp(contents->valuestring, "unverified");
+        if ((contents && !r->archive_unverified) || (extracted && !cJSON_IsNull(extracted)) ||
+            cJSON_GetObjectItemCaseSensitive(x, "requirements")) return -1;
+        return diagnostic && homebrew_release_valid(r) ? 0 : -1;
     }
     if (*r->sha256) {
         if (strlen(r->sha256) != 64)

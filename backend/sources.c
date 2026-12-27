@@ -23,6 +23,9 @@ bool source_enabled_locked(const Release *r) {
     /* A link the user pasted is not a catalogue source. */
     if (!strcmp(r->source, "link"))
         return true;
+    /* Community homebrew apps come from prosperostore.net / GitHub releases. */
+    if (!strcmp(r->source, "homebrew"))
+        return true;
     return orbit.sources.notice_version == ORBIT_SOURCE_NOTICE_VERSION &&
            orbit.sources.acknowledged_at > 0 && (orbit.sources.enabled & source_flag(r->source));
 }

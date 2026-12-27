@@ -18,7 +18,7 @@ import { Ring } from "./Ring";
 import { CrossbarList, type XbRow } from "./CrossbarList";
 import type { InterfaceName } from "./choice";
 
-export type Tab = "Discover" | "Browse" | "Add-ons" | "Library" | "Downloads";
+export type Tab = "Discover" | "Browse" | "Add-ons" | "Homebrew" | "Library" | "Downloads";
 
 export interface ShellProps {
   iface: Exclude<InterfaceName, "store">;
@@ -62,6 +62,7 @@ export interface ShellProps {
     browseControls: ReactNode;
     browseEmpty: ReactNode;
     library: ReactNode;
+    homebrew: ReactNode;
     downloads: ReactNode;
   };
 }
@@ -80,6 +81,7 @@ const sections: { tab: Tab | "Settings"; label: string; glyph: GlyphName }[] = [
   { tab: "Discover", label: /* i18n */ "Discover", glyph: "spark" },
   { tab: "Browse", label: /* i18n */ "Browse", glyph: "grid" },
   { tab: "Add-ons", label: /* i18n */ "Add-ons", glyph: "layers" },
+  { tab: "Homebrew", label: /* i18n */ "Homebrew", glyph: "box" },
   { tab: "Library", label: /* i18n */ "Library", glyph: "books" },
   { tab: "Downloads", label: /* i18n */ "Downloads", glyph: "down" },
   { tab: "Settings", label: /* i18n */ "Settings", glyph: "gear" },
@@ -314,7 +316,7 @@ function Hints({ props }: { props: ShellProps }) {
           <b>×</b>
           {!props.game && !props.settings && (props.tab === "Discover" || isBrowse(props)) ? t("Open game") : t("Select")}
         </span>
-        {!props.game && !props.settings && isBrowse(props) && (
+        {!props.game && !props.settings && (isBrowse(props) || props.tab === "Homebrew") && (
           <button onClick={props.openSearch}>
             <b>△</b>
             {t("Search")}
@@ -357,9 +359,11 @@ function Body({ props, home, browse }: { props: ShellProps; home: ReactNode; bro
             ? home
             : isBrowse(props)
               ? browse
-              : props.tab === "Library"
-                ? n.library
-                : n.downloads}
+              : props.tab === "Homebrew"
+                ? n.homebrew
+                : props.tab === "Library"
+                  ? n.library
+                  : n.downloads}
     </main>
   );
 }

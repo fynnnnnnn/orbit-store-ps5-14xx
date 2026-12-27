@@ -26,6 +26,10 @@ Unofficial community build. Not a product of Sony, and not affiliated with the o
   Pointed all feeds to `fynnnnnnn/orbit-store-ps5-14xx` with own `1.0.x` versioning (`ORBIT_VERSION`) so the in-app
   updater can never overwrite the console with an incompatible upstream SDK v0.43 build, and any stale upstream sunset
   notice is cleared automatically.
+- **Homebrew tab (`backend/homebrew.c`, `src/Homebrew.tsx`):** Dedicated **Homebrew** tab across all web UI layouts
+  (Store, Crossbar, Cinema, Panorama) powered by the live [prosperostore.net](https://prosperostore.net) API
+  (`darkxex/ps5-homebrew-catalog`) with local disk caching, category/type filters, search, verified GitHub release
+  downloads with SHA-256 verification and automatic extraction to `homebrew/`.
 - **Performance & handoff upgrades (`backend/catalog.c`, `backend/art.c`, `backend/main.c`):** Raised catalogue limits
   to **16,384 releases / 32 MiB** with dynamic release storage, replaced `O(N²)` catalogue validation/counting loops
   with hash tables + `O(1)` cached status counts, reused persistent TLS `CURL` handles across **4** artwork workers,
@@ -117,6 +121,7 @@ GPL-3.0-or-later, see [LICENSE](LICENSE) and [THIRD-PARTY-NOTICES.md](THIRD-PART
 
 - Upstream application: [saawant12/orbit-store-ps5](https://github.com/saawant12/orbit-store-ps5) v1.9.7 (GPL-3.0-or-later)
 - Community catalogue feed: [S0niSucks/orbit-store-ps5](https://github.com/S0niSucks/orbit-store-ps5) (`catalogue-r131`)
+- Community homebrew catalogue API: [prosperostore.net](https://prosperostore.net) ([darkxex/ps5-homebrew-catalog](https://github.com/darkxex/ps5-homebrew-catalog))
 - Toolchain & libraries: [ps5-payload-dev/sdk](https://github.com/ps5-payload-dev/sdk),
   [PacBrew](https://github.com/ps5-payload-dev/pacbrew-repo), 7-Zip, UnRAR, SQLite, cJSON, libcurl, OpenSSL,
   libmicrohttpd, libarchive, zlib, bzip2, xz

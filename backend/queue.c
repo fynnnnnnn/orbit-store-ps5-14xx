@@ -1,4 +1,5 @@
 #include "orbit.h"
+#include "homebrew.h"
 #include "links.h"
 #include "debrid.h"
 #include "extract.h"
@@ -370,6 +371,7 @@ static int create_locked(const Release *r, const char *sid, const Storage *pin,
                       !strcmp(j->status, "cancelled")
                           ? "Open Downloads to resume this cancelled download, or reconnect its original drive and delete the partial file before downloading again."
                           : !strcmp(r->source, "link") ? "This link is already in Downloads for that drive."
+                          : !strcmp(r->source, "homebrew") ? "This homebrew app is already in Downloads for that drive."
                           : "This release already has a job on that drive. Open Downloads to resume or retry it.");
             return 409;
         }
@@ -496,6 +498,14 @@ int job_create_link_locked(const Release *r, const Storage *s, const char *etag,
         copy_text(err, cap, "This link didn't give Orbit a file it can save."); return 400;
     }
     return create_locked(r, s->id, s, etag, modified, false, "direct", err, cap, result);
+}
+int job_create_homebrew_locked(const Release *r, const char *sid, char *err, size_t cap,
+                               Job **result) {
+    if (!homebrew_release_valid(r)) {
+        copy_text(err, cap, "This homebrew app does not have a valid GitHub release.");
+        return 400;
+    }
+    return create_locked(r, sid, NULL, NULL, NULL, false, "direct", err, cap, result);
 }
 bool job_can_replace_link(const Job *j) {
     return j && !strcmp(j->release.source, "link") && !job_active(j) &&

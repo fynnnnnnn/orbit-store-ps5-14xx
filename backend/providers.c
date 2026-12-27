@@ -1,4 +1,5 @@
 #include "orbit.h"
+#include "homebrew.h"
 #include "links.h"
 #include <ctype.h>
 #include <stdio.h>
@@ -351,6 +352,8 @@ static bool viking_storage_link(const Release *r) {
 bool provider_url_supported(const Release *release) {
     /* A link the user pasted: any https host, guarded like provider downloads. */
     if (!strcmp(release->source, "link")) return link_url_allowed(release->url);
+    /* Verified community homebrew release from prosperostore.net / GitHub. */
+    if (!strcmp(release->source, "homebrew")) return homebrew_release_valid(release);
     if (!strcmp(release->id, "orbit-network-check"))
         return !strcmp(release->url,
                        "https://raw.githubusercontent.com/DaveGamble/cJSON/v1.7.19/LICENSE");
@@ -412,6 +415,7 @@ bool provider_supported(const Release *release) {
     /* Test binaries may parse the catalogue, but may only transfer fixtures. */
     return !strncmp(release->url, "http://127.0.0.1:", 17) &&
            (!strcmp(release->source, "archive") || !strcmp(release->source, "link") ||
+            !strcmp(release->source, "homebrew") ||
             provider_browser_source(release->source));
 #else
     return provider_url_supported(release);

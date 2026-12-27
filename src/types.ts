@@ -118,6 +118,62 @@ export interface Storage {
   projectedFreeBytes: number;
   external: boolean;
 }
+export interface HomebrewApp {
+  id: string;
+  titleId: string;
+  name: string;
+  kind: "app" | "game" | "tool" | string;
+  category: string;
+  description: string;
+  author: string;
+  version: string;
+  format: string;
+  sizeBytes: number;
+  released: string;
+  updated: string;
+  added: string;
+  icon?: string;
+  backdrop?: string;
+  sandbox?: string;
+  downloads: number;
+}
+export interface HomebrewListResponse {
+  available: boolean;
+  busy: boolean;
+  cached: boolean;
+  source: string;
+  updatedAt: number;
+  checkedAt: number;
+  checkAfter: number;
+  error: string;
+  apps: HomebrewApp[];
+}
+export interface HomebrewDetail {
+  id: string;
+  titleId: string;
+  name: string;
+  kind: string;
+  category: string;
+  author: string;
+  version: string;
+  license: string;
+  description: string;
+  releaseNotes: string;
+  format: string;
+  artifactName: string;
+  sizeBytes: number;
+  sha256: string;
+  released: string;
+  updated: string;
+  sandbox: string;
+  network: boolean;
+  helpers: number;
+  downloadReady: boolean;
+  icon?: string;
+  backdrop?: string;
+  sourceRepo?: string;
+  page?: string;
+}
 export interface Job extends AddonIdentity {
   removingFiles?: boolean;
   removalError?: string;
@@ -161,8 +217,8 @@ export interface Job extends AddonIdentity {
   error: string;
   verification: string;
   canRefreshLink?: boolean;
-  // Downloads from a link the user pasted (sourceId "link"): its host, never the link.
-  sourceId?: "link";
+  // Downloads from a link the user pasted (sourceId "link") or community homebrew.
+  sourceId?: "link" | "homebrew";
   linkHost?: string;
   canReplaceLink?: boolean;
   compression?: string;
