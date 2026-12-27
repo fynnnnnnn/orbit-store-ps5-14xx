@@ -38,7 +38,7 @@ Every release on the [Releases page](https://github.com/fynnnnnnn/orbit-store-ps
 
 | Firmware | Status | Notes |
 |---|---|---|
-| **14.40** | 🟡 Built for 14.40 | Rebuilt with `sdk1440` (`0x14400000` verified) and 14.40 Media-tab tile fallback |
+| **14.40** | ✅ Tested | Launch, Media-tab tile registration, UI, downloads and installation verified on a retail PS5 14.40 |
 | 14.42, 14.23, 14.22, 14.20, 14.10, 14.00 | 🟡 Untested, likely to work | Covered by the same SDK kernel table |
 | 1.00 to 13.60 | 🟠 Untested | Supported by the SDK; `Wudg3Xe3heE` is tried before `sceAppInstUtilAppInstallAll` |
 
