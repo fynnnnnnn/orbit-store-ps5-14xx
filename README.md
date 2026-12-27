@@ -22,6 +22,9 @@ Unofficial community build. Not a product of Sony, and not affiliated with the o
 - **Updated catalogue (`backend/catalog.c`):** Bundles `catalogue-r131` (3,125 games, 6,765 releases, 670 add-ons) and
   points live refreshes (**App settings → Game catalogue → Refresh catalogue**) to
   `https://raw.githubusercontent.com/S0niSucks/orbit-store-ps5/main/catalogue-v8.enc`.
+- **No sunset/archived popup (`backend/announcements.c`):** Removed the upstream `saawant12` announcements fetch that
+  showed the "project winding down / archived" popup at startup, and automatically clears any cached
+  `announcements.json` on the console.
 
 ## Releases & Downloads
 

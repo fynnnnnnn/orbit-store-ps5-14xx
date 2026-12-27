@@ -1,33 +1,21 @@
-/* Announcements the owner posts in the public repo's announcements.json: a title and a message
- * the apps show as a notice until it is closed (docs/announcements.md). Read at most hourly, the
- * last valid copy kept in Orbit's state folder. The apps get the ones that show now and remember
- * which they have shown. Never fetch a user-supplied destination here. */
+/* Upstream announcements feed (which displayed the archived/sunset popup) is disabled in this
+ * 14.00+ community fork. Any previously cached announcements.json in the state directory is
+ * cleared on startup so stale notices never reappear. */
 #define _POSIX_C_SOURCE 200809L
 #include "orbit.h"
 #include "announcements.h"
-#include "ca.h"
-#include <curl/curl.h>
 #include <ctype.h>
-#include <fcntl.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
-#define ANNOUNCEMENTS_URL "https://raw.githubusercontent.com/saawant12/orbit-store-ps5/main/announcements.json"
 #define MAX_FEED 65536
 #define MAX_ANNOUNCEMENTS 10
 #define MAX_LANGUAGES 32
-#define TITLE_LIMIT 120  /* bytes */
+#define TITLE_LIMIT 120
 #define MESSAGE_LIMIT 600
-#define REFRESH (60 * 60)
 static pthread_mutex_t announcements_lock = PTHREAD_MUTEX_INITIALIZER;
-static char saved[MAX_FEED + 1];
-static time_t checked;
-static bool loaded;
-static bool refreshing;
-static bool worker_started;
-static pthread_t worker;
+static bool cleared;
 
 static bool text_ok(const cJSON *v, size_t limit, bool required) {
     if (!v) return !required;
@@ -42,7 +30,6 @@ static bool id_ok(const char *s) {
         if (!islower((unsigned char)*s) && !isdigit((unsigned char)*s) && *s != '-') return false;
     return true;
 }
-/* "pt-BR", "zh-Hans", "de": the apps' language codes. */
 static bool language_ok(const char *s) {
     size_t n = strlen(s), i = 0;
     while (i < n && islower((unsigned char)s[i])) i++;
@@ -53,7 +40,6 @@ static bool language_ok(const char *s) {
         if (!isalpha((unsigned char)s[i])) return false;
     return true;
 }
-/* 2026-11-03 or 2026-11-03T18:00:00Z, in UTC. */
 static bool when(const cJSON *v, time_t *out) {
     if (!cJSON_IsString(v)) return false;
     int y, mo, d, h = 0, mi = 0, s = 0, used = 0;
@@ -74,7 +60,6 @@ static bool when(const cJSON *v, time_t *out) {
     if (y < 2020 || y > 2200 || mo < 1 || mo > 12 || d < 1 || d > month_days[mo - 1] + (mo == 2 && leap) ||
         h > 23 || mi > 59 || s > 59)
         return false;
-    /* Days since 1970-01-01, from the civil date. */
     int yy = y - (mo <= 2), era = yy / 400;
     unsigned yoe = (unsigned)(yy - era * 400), doy = (153u * (unsigned)(mo + (mo > 2 ? -3 : 9)) + 2) / 5 + (unsigned)d - 1;
     long days = (long)era * 146097 + (long)(yoe * 365 + yoe / 4 - yoe / 100 + doy) - 719468;
@@ -107,7 +92,6 @@ static cJSON *entry(const cJSON *in, time_t now, const char *version) {
         !version_ok(min) || !version_ok(max) || (translations && !cJSON_IsObject(translations)) ||
         cJSON_GetArraySize(translations) > MAX_LANGUAGES)
         return NULL;
-    /* Not yet, no longer, or not for this version. */
     if ((starts && now < from) || (ends && now >= until) ||
         (min && orbit_version_compare(version, min->valuestring) < 0) ||
         (max && orbit_version_compare(version, max->valuestring) > 0))
@@ -118,7 +102,7 @@ static cJSON *entry(const cJSON *in, time_t now, const char *version) {
     cJSON *languages = NULL;
     cJSON_ArrayForEach(t, translations) {
         cJSON *text = language_ok(t->string) ? texts(t) : NULL;
-        if (!text) continue; /* A bad translation falls back to the English text. */
+        if (!text) continue;
         if (!languages) languages = cJSON_AddObjectToObject(out, "translations");
         cJSON_AddItemToObject(languages, t->string, text);
     }
@@ -140,87 +124,16 @@ cJSON *announcements_parse(const char *json, time_t now, const char *version) {
     cJSON_Delete(feed);
     return list;
 }
-static bool valid(const char *json) {
-    cJSON *feed = json ? cJSON_Parse(json) : NULL;
-    bool ok = cJSON_IsArray(cJSON_GetObjectItemCaseSensitive(feed, "announcements"));
-    cJSON_Delete(feed);
-    return ok;
-}
-static const char *feed_url(void) {
-#ifdef ORBIT_TEST
-    const char *url = getenv("ORBIT_TEST_ANNOUNCEMENTS_URL");
-    if (url && !strncmp(url, "http://127.0.0.1:", 17)) return url;
-#endif
-    return ANNOUNCEMENTS_URL;
-}
-typedef struct { char data[MAX_FEED + 1]; size_t size; } Buffer;
-static size_t collect(void *data, size_t a, size_t b, void *ctx) {
-    Buffer *buf = ctx; if (a && b > MAX_FEED / a) return 0;
-    size_t n = a*b; if (n > MAX_FEED - buf->size) return 0;
-    memcpy(buf->data + buf->size, data, n); buf->size += n; buf->data[buf->size] = 0; return n;
-}
-/* The API daemon has one polling thread. Network I/O must never hold that
- * thread or the cache lock: it would also stop receiver uploads and controls. */
-static void *refresh(void *unused) {
-    (void)unused;
-    static Buffer b; b.size = 0; b.data[0] = 0; CURL *c = curl_easy_init(); long status = 0;
-        if (c) {
-            const char *url = feed_url();
-            struct curl_blob ca = {(void *)orbit_ca, sizeof orbit_ca - 1, CURL_BLOB_COPY};
-            curl_easy_setopt(c, CURLOPT_URL, url); curl_easy_setopt(c, CURLOPT_CAINFO_BLOB, &ca);
-            curl_easy_setopt(c, CURLOPT_PROTOCOLS_STR, strncmp(url, "https://", 8) ? "http" : "https");
-            curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 0L);
-            curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 3L); curl_easy_setopt(c, CURLOPT_TIMEOUT, 6L);
-            curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L); curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, collect);
-            curl_easy_setopt(c, CURLOPT_WRITEDATA, &b); curl_easy_setopt(c, CURLOPT_USERAGENT, "Orbit-Store/" ORBIT_VERSION);
-            CURLcode rc = curl_easy_perform(c); curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status); curl_easy_cleanup(c);
-            pthread_mutex_lock(&announcements_lock);
-            /* 404 until the owner first posts one: nothing to show, nothing kept. */
-            if (rc == CURLE_OK && status == 404) { saved[0] = 0; unlinkat(orbit.state_fd, "announcements.json", 0); }
-            if (rc == CURLE_OK && status == 200 && !memchr(b.data, 0, b.size) && valid(b.data)) {
-                snprintf(saved, sizeof saved, "%s", b.data);
-                int fd = openat(orbit.state_fd, "announcements.json.tmp", O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
-                if (fd >= 0) { bool ok = write(fd, saved, strlen(saved)) == (ssize_t)strlen(saved); close(fd);
-                    if (ok) renameat(orbit.state_fd, "announcements.json.tmp", orbit.state_fd, "announcements.json"); }
-            }
-            pthread_mutex_unlock(&announcements_lock);
-        }
-    pthread_mutex_lock(&announcements_lock);
-    refreshing = false;
-    pthread_mutex_unlock(&announcements_lock);
-    return NULL;
-}
-void announcements_stop(void) {
-    /* Called after the API thread stops, before state/curl teardown. */
-    if (worker_started) pthread_join(worker, NULL);
-    worker_started = false;
-}
+void announcements_stop(void) {}
 cJSON *announcements_status(void) {
     pthread_mutex_lock(&announcements_lock);
-    if (!loaded) {
-        loaded = true; int fd = openat(orbit.state_fd, "announcements.json", O_RDONLY | O_NOFOLLOW);
-        if (fd >= 0) { static char b[MAX_FEED + 2]; ssize_t n = read(fd, b, sizeof b - 1); close(fd);
-            if (n > 0 && n <= MAX_FEED) { b[n] = 0; if (valid(b)) snprintf(saved, sizeof saved, "%s", b); }
-        }
+    if (!cleared) {
+        cleared = true;
+        if (orbit.state_fd >= 0) unlinkat(orbit.state_fd, "announcements.json", 0);
     }
-    time_t now = time(NULL);
-    if (!refreshing && (!checked || now < checked || now - checked >= REFRESH)) {
-        /* A completed worker no longer takes the lock. Reap it before reuse. */
-        if (worker_started) pthread_join(worker, NULL);
-        worker_started = false;
-        checked = now;
-        pthread_attr_t attr;
-        if (!pthread_attr_init(&attr)) {
-            refreshing = true;
-            int rc = pthread_attr_setstacksize(&attr, ORBIT_THREAD_STACK);
-            if (!rc) rc = pthread_create(&worker, &attr, refresh, NULL);
-            pthread_attr_destroy(&attr);
-            worker_started = !rc;
-            if (rc) refreshing = false;
-        }
-    }
+    pthread_mutex_unlock(&announcements_lock);
     cJSON *o = cJSON_CreateObject();
-    cJSON_AddItemToObject(o, "announcements", announcements_parse(saved, now, ORBIT_VERSION));
-    cJSON_AddBoolToObject(o, "refreshing", refreshing);
-    pthread_mutex_unlock(&announcements_lock); return o;
+    cJSON_AddItemToObject(o, "announcements", cJSON_CreateArray());
+    cJSON_AddBoolToObject(o, "refreshing", false);
+    return o;
 }
