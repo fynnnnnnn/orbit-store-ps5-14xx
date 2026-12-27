@@ -25,7 +25,7 @@ Unofficial community build. Not a product of Sony, and not affiliated with the o
 
 ## Releases & Downloads
 
-Every release on the [Releases page](https://github.com/fynnnnnnn/orbit-store-ps5-1440/releases) ships:
+Every release on the [Releases page](https://github.com/fynnnnnnn/orbit-store-ps5-14xx/releases) ships:
 
 - **`orbit_store.elf`** — standalone PS5 background service & web UI (**no kstuff needed**).
 - **`PPSA99177_1440.zip`** — native TV app folder with the updated `orbit_store.elf` bundled inside
@@ -54,7 +54,7 @@ Every release on the [Releases page](https://github.com/fynnnnnnn/orbit-store-ps
 1. Open **Payload Manager → Settings → Manage Sources → Add Source**.
 2. Add:
    ```text
-   https://raw.githubusercontent.com/fynnnnnnn/orbit-store-ps5-1440/main/payloads.json
+   https://raw.githubusercontent.com/fynnnnnnn/orbit-store-ps5-14xx/main/payloads.json
    ```
 3. Install and launch **Orbit Store (14.00+)**.
 
