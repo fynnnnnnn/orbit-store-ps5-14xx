@@ -1,9 +1,9 @@
 # Orbit Store for PS5 — Firmware 14.00+ Edition
 
-Community fork & rebuild of [saawant12/orbit-store-ps5](https://github.com/saawant12/orbit-store-ps5) (**v1.9.7**)
-updated for **PS5 firmware 14.00+** (`14.00` – `14.42`) with the maintained
-[S0niSucks/orbit-store-ps5](https://github.com/S0niSucks/orbit-store-ps5) catalogue feed (**r131** bundled, automatic
-updates for newer revisions).
+Community fork & rebuild of [saawant12/orbit-store-ps5](https://github.com/saawant12/orbit-store-ps5) (based on
+upstream v1.9.7, published here starting at **v1.0.0**) updated for **PS5 firmware 14.00+** (`14.00` – `14.42`) with
+the maintained [S0niSucks/orbit-store-ps5](https://github.com/S0niSucks/orbit-store-ps5) catalogue feed (**r131**
+bundled, automatic updates for newer revisions).
 
 > **On firmware below 14.00?** You can simply use the original
 > [saawant12/orbit-store-ps5](https://github.com/saawant12/orbit-store-ps5) release. This fork exists specifically for
@@ -49,14 +49,15 @@ Every release on the [Releases page](https://github.com/fynnnnnnn/orbit-store-ps
 
 ## Start
 
-### Option 1 — Payload Manager *(once repository is public)*
+### Option 1 — Payload Manager (Recommended)
 
 1. Open **Payload Manager → Settings → Manage Sources → Add Source**.
-2. Add:
+2. Enter this URL and press **Add**:
    ```text
    https://raw.githubusercontent.com/fynnnnnnn/orbit-store-ps5-14xx/main/payloads.json
    ```
-3. Install and launch **Orbit Store (14.00+)**.
+3. Open **Get Payloads**, install **Orbit Store (14.00+)** and launch it. Future updates will also appear there automatically.
+4. Open Orbit Store via the **Orbit Store** tile in the PS5 **Media** tab, or at `http://<PS5-IP>:34177` on your phone, PC or PS5 browser.
 
 ### Option 2 — Send directly to ELF loader (port 9021)
 
@@ -64,9 +65,7 @@ Every release on the [Releases page](https://github.com/fynnnnnnn/orbit-store-ps
 powershell -ExecutionPolicy Bypass -File tools\send.ps1 <PS5-IP>
 ```
 
-Then open Orbit Store via:
-- the **Orbit Store** tile in the PS5 **Media** tab, or
-- `http://<PS5-IP>:34177` on your phone, PC or PS5 browser.
+Then open Orbit Store via the **Orbit Store** tile in the **Media** tab, or at `http://<PS5-IP>:34177`.
 
 ### Option 3 — Native TV app (Games row)
 
