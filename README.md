@@ -26,6 +26,11 @@ Unofficial community build. Not a product of Sony, and not affiliated with the o
   Pointed all feeds to `fynnnnnnn/orbit-store-ps5-14xx` with own `1.0.x` versioning (`ORBIT_VERSION`) so the in-app
   updater can never overwrite the console with an incompatible upstream SDK v0.43 build, and any stale upstream sunset
   notice is cleared automatically.
+- **Performance & handoff upgrades (`backend/catalog.c`, `backend/art.c`, `backend/main.c`):** Raised catalogue limits
+  to **16,384 releases / 32 MiB** with dynamic release storage, replaced `O(N²)` catalogue validation/counting loops
+  with hash tables + `O(1)` cached status counts, reused persistent TLS `CURL` handles across **4** artwork workers,
+  and added seamless **auto-handoff on relaunch** (starting a newer or identical `orbit_store.elf` cleanly pauses
+  active downloads with auto-resume, stops the running instance and takes over automatically).
 - **Cleanup:** Removed the upstream funding/donation fetcher & UI (`backend/support.c`) and legacy v0.6 notice.
 
 ## Releases & Downloads

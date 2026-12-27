@@ -14,16 +14,21 @@
 #include "power.h"
 #include "history.h"
 #include "kraken.h"
+#include <arpa/inet.h>
 #include <curl/curl.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <netinet/in.h>
+#include <openssl/crypto.h>
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
 #ifndef ORBIT_DESKTOP
@@ -80,6 +85,132 @@ static void handoff_mark(int state_fd) {
         fsync(fd);
         close(fd);
     }
+}
+static int loopback_http(int port, const char *request, size_t request_len,
+                         char *response, size_t response_cap, long *status) {
+    *status = 0;
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0)
+        return -1;
+    struct timeval send_timeout = {.tv_sec = 4}, recv_timeout = {.tv_sec = 6};
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &send_timeout, sizeof send_timeout);
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &recv_timeout, sizeof recv_timeout);
+    struct sockaddr_in address = {0};
+    address.sin_family = AF_INET;
+    address.sin_port = htons((uint16_t)port);
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (connect(fd, (const struct sockaddr *)&address, sizeof address)) {
+        close(fd);
+        return -1;
+    }
+    for (size_t sent = 0; sent < request_len;) {
+#ifdef MSG_NOSIGNAL
+        ssize_t n = send(fd, request + sent, request_len - sent, MSG_NOSIGNAL);
+#else
+        ssize_t n = send(fd, request + sent, request_len - sent, 0);
+#endif
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) {
+            close(fd);
+            return -1;
+        }
+        sent += (size_t)n;
+    }
+    size_t got = 0;
+    while (got + 1 < response_cap) {
+        ssize_t n = recv(fd, response + got, response_cap - 1 - got, 0);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        got += (size_t)n;
+    }
+    close(fd);
+    response[got] = 0;
+    if (got < 12 || strncmp(response, "HTTP/1.", 7) ||
+        (response[7] != '0' && response[7] != '1') || response[8] != ' ')
+        return -1;
+    char *end = NULL;
+    long code = strtol(response + 9, &end, 10);
+    if (end == response + 9 || code < 100 || code > 599)
+        return -1;
+    *status = code;
+    return 0;
+}
+/* Ask an already-running local Orbit Store (same, older, or legacy 1.9.7) to
+ * pause its queue with resume=true and exit so a relaunched payload takes over
+ * automatically without manual stop/restart. Never downgrades a newer session. */
+static bool request_running_handoff(int port) {
+    char request[512], response[8192];
+    long status = 0;
+    int n = snprintf(request, sizeof request,
+                     "GET /api/v1/system HTTP/1.1\r\n"
+                     "Host: 127.0.0.1:%d\r\n"
+                     "Connection: close\r\n\r\n",
+                     port);
+    if (n <= 0 || (size_t)n >= sizeof request ||
+        loopback_http(port, request, (size_t)n, response, sizeof response, &status))
+        return false;
+    if (status == 503)
+        return true; /* Running instance is already shutting down. */
+    if (status != 200)
+        return false;
+    const char *body = strstr(response, "\r\n\r\n");
+    cJSON *sys = body ? cJSON_Parse(body + 4) : NULL;
+    if (!cJSON_IsObject(sys)) {
+        cJSON_Delete(sys);
+        return false;
+    }
+    bool already_stopping = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(sys, "stopping"));
+    const char *running_ver = json_text(sys, "version");
+    bool legacy_upstream = !strcmp(running_ver, "1.9.7");
+    bool running_newer = *running_ver && !legacy_upstream &&
+                         orbit_version_compare(running_ver, ORBIT_VERSION) > 0;
+    cJSON_Delete(sys);
+    if (already_stopping)
+        return true;
+    if (running_newer)
+        return false;
+
+    n = snprintf(request, sizeof request,
+                 "GET /api/v1/session HTTP/1.1\r\n"
+                 "Host: 127.0.0.1:%d\r\n"
+                 "Connection: close\r\n\r\n",
+                 port);
+    if (n <= 0 || (size_t)n >= sizeof request ||
+        loopback_http(port, request, (size_t)n, response, sizeof response, &status))
+        return false;
+    if (status == 503)
+        return true;
+    if (status != 200)
+        return false;
+    body = strstr(response, "\r\n\r\n");
+    cJSON *session = body ? cJSON_Parse(body + 4) : NULL;
+    char token[65] = {0};
+    if (cJSON_IsObject(session))
+        copy_text(token, sizeof token, json_text(session, "token"));
+    cJSON_Delete(session);
+    OPENSSL_cleanse(response, sizeof response);
+    if (strlen(token) != 64) {
+        OPENSSL_cleanse(token, sizeof token);
+        return false;
+    }
+
+    static const char stop_body[] = "{\"action\":\"stop\",\"confirmed\":true,\"resume\":true}";
+    n = snprintf(request, sizeof request,
+                 "POST /api/v1/updates HTTP/1.1\r\n"
+                 "Host: 127.0.0.1:%d\r\n"
+                 "Authorization: Bearer %s\r\n"
+                 "Content-Type: application/json\r\n"
+                 "Content-Length: %zu\r\n"
+                 "Connection: close\r\n\r\n"
+                 "%s",
+                 port, token, sizeof stop_body - 1, stop_body);
+    OPENSSL_cleanse(token, sizeof token);
+    bool accepted = false;
+    if (n > 0 && (size_t)n < sizeof request &&
+        !loopback_http(port, request, (size_t)n, response, sizeof response, &status))
+        accepted = status == 202 || status == 503;
+    OPENSSL_cleanse(request, sizeof request);
+    return accepted;
 }
 void orbit_request_stop(void) {
     atomic_store(&stop_requested, true);
@@ -244,8 +375,12 @@ int main(int argc, char **argv) {
     }
     int busy = flock(lock, LOCK_EX | LOCK_NB), lock_error = errno;
     bool handoff = handoff_pending(orbit.state_fd);
+    if (busy && !handoff && !orbit.desktop &&
+        (lock_error == EWOULDBLOCK || lock_error == EAGAIN) &&
+        request_running_handoff(orbit.port))
+        handoff = true;
     for (int wait = 0; busy && handoff && (lock_error == EWOULDBLOCK || lock_error == EAGAIN) &&
-                       wait < 60; wait++) {
+                       wait < 80; wait++) {
         handoff_wait();
         busy = flock(lock, LOCK_EX | LOCK_NB);
         lock_error = errno;

@@ -13,8 +13,8 @@
 #include <time.h>
 
 #define ART_ENTRIES 256
-#define ART_WORKERS 2
-#define ART_QUEUE 64
+#define ART_WORKERS 4
+#define ART_QUEUE 96
 #define ART_MAX_BYTES (12 * 1024 * 1024)
 #define ART_BUDGET (32 * 1024 * 1024)
 #define ART_RETRY_FAILED 120 /* Seconds before a failed image is fetched again. */
@@ -231,9 +231,12 @@ static void sized_url(const char *source, const char *kind, char *out, size_t ca
     copy_text(out, cap, resized);
 }
 
-/* Fetches one URL. In test builds ORBIT_TEST_ART_ORIGIN replaces the scheme
- * and host with a loopback fixture, keeping the path. */
-static bool fetch(const char *source, Buffer *buf, const char **mime, bool browser) {
+/* Fetches one URL reusing the worker's persistent CURL handle so TCP/TLS
+ * connections and DNS entries stay warm across covers. In test builds
+ * ORBIT_TEST_ART_ORIGIN replaces the scheme and host with a loopback fixture. */
+static bool fetch(CURL *curl, const char *source, Buffer *buf, const char **mime, bool browser) {
+    if (!curl)
+        return false;
     char url[2300];
     const char *protocols = "https";
     copy_text(url, sizeof url, source);
@@ -247,10 +250,8 @@ static bool fetch(const char *source, Buffer *buf, const char **mime, bool brows
         protocols = "http";
     }
 #endif
-    CURL *curl = curl_easy_init();
-    if (!curl)
-        return false;
-    struct curl_blob ca = {(void *)orbit_ca, sizeof orbit_ca - 1, CURL_BLOB_COPY};
+    curl_easy_reset(curl);
+    struct curl_blob ca = {(void *)orbit_ca, sizeof orbit_ca - 1, CURL_BLOB_NOCOPY};
     curl_easy_setopt(curl, CURLOPT_URL, url);
     curl_easy_setopt(curl, CURLOPT_CAINFO_BLOB, &ca);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
@@ -271,7 +272,6 @@ static bool fetch(const char *source, Buffer *buf, const char **mime, bool brows
     CURLcode code = curl_easy_perform(curl);
     long status = 0;
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
-    curl_easy_cleanup(curl);
     *mime = code == CURLE_OK && status == 200 ? sniff(buf->data, buf->size, browser) : NULL;
     return *mime != NULL;
 }
@@ -302,6 +302,7 @@ static void trim_locked(const ArtEntry *keep) {
 
 static void *worker(void *unused) {
     (void)unused;
+    CURL *curl = curl_easy_init();
     pthread_mutex_lock(&art.mutex);
     while (!art.stop) {
         if (!art.queued) {
@@ -332,7 +333,8 @@ static void *worker(void *unused) {
         for (size_t i = 0; i < count && !mime; i++) {
             free(buf.data);
             buf = (Buffer){0};
-            if (fetch(urls[i], &buf, &mime, browser)) art_disk_save(urls[i], buf.data, buf.size);
+            if (!curl) curl = curl_easy_init();
+            if (fetch(curl, urls[i], &buf, &mime, browser)) art_disk_save(urls[i], buf.data, buf.size);
         }
 
         pthread_mutex_lock(&art.mutex);
@@ -356,6 +358,7 @@ static void *worker(void *unused) {
         }
     }
     pthread_mutex_unlock(&art.mutex);
+    if (curl) curl_easy_cleanup(curl);
     return NULL;
 }
 
