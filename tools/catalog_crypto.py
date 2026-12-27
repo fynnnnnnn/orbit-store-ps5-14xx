@@ -19,7 +19,7 @@ FEED, GAMES, RELEASES, ADDONS = range(1, 5)
 FEED_VERSION = 8
 # Feeds stay within what released consoles read; the repository's own source
 # envelopes (games, releases, add-ons) are read only by these tools.
-LIMIT, SOURCE_LIMIT, OVERHEAD = 16 * 1024 * 1024, 64 * 1024 * 1024, 40
+LIMIT, SOURCE_LIMIT, OVERHEAD = 32 * 1024 * 1024, 64 * 1024 * 1024, 40
 
 
 def helper():

@@ -29,9 +29,24 @@ static struct {
     pthread_t thread;
     bool started, stop, pending, busy, cached;
     unsigned feed_version;
+    size_t game_count, addon_count;
     time_t checked, updated, check_after, next_check;
     char error[256];
 } refresh = {.changed = PTHREAD_COND_INITIALIZER}; /* Protected by orbit.mutex. */
+
+static uint64_t hash_text(const char *s) {
+    uint64_t h = 14695981039346656037ULL;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        h ^= *p;
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+static size_t map_capacity(size_t n) {
+    size_t cap = 64;
+    while (cap < n * 2 + 1) cap <<= 1;
+    return cap;
+}
 
 /* Feed generations have different compatible rows at the same global revision.
  * Missing metadata is allowed only for caches written by older applications. */
@@ -291,16 +306,19 @@ void release_download_title(const Release *r, char *out, size_t cap) {
     if (r->addon_id[0]) snprintf(out, cap, "%s · %s · DLC", r->base_title, r->title);
     else copy_text(out, cap, r->title);
 }
-static Release *parse_entries(cJSON *entries, size_t *count) {
+static Release *parse_entries(cJSON *entries, size_t *count, size_t *game_count, size_t *addon_count) {
     if (!cJSON_IsArray(entries) || cJSON_GetArraySize(entries) < 1 ||
         cJSON_GetArraySize(entries) > ORBIT_MAX_RELEASES)
         return NULL;
     size_t n = (size_t)cJSON_GetArraySize(entries);
+    size_t cap = map_capacity(n), mask = cap - 1;
     Release *releases = calloc(n + 1, sizeof *releases);
-    if (!releases)
-        return NULL;
+    size_t *id_slots = calloc(cap, sizeof *id_slots);
+    size_t *game_slots = calloc(cap, sizeof *game_slots);
+    if (!releases || !id_slots || !game_slots)
+        goto invalid;
     cJSON *entry;
-    size_t i = 0;
+    size_t i = 0, games = 0, addons = 0;
     cJSON_ArrayForEach(entry, entries) {
         char cover[2048], hero[2048];
         if (release_parse(entry, &releases[i], false) ||
@@ -333,8 +351,8 @@ static Release *parse_entries(cJSON *entries, size_t *count) {
         if (tags && !cJSON_IsNull(tags)) {
             if (!cJSON_IsArray(tags) || cJSON_GetArraySize(tags) > 8) goto invalid;
             cJSON_ArrayForEach(tag, tags) {
-                size_t n = cJSON_IsString(tag) ? strlen(tag->valuestring) : 0;
-                if (!n || n > 32 || strspn(tag->valuestring, "abcdefghijklmnopqrstuvwxyz0123456789-") != n) goto invalid;
+                size_t tag_len = cJSON_IsString(tag) ? strlen(tag->valuestring) : 0;
+                if (!tag_len || tag_len > 32 || strspn(tag->valuestring, "abcdefghijklmnopqrstuvwxyz0123456789-") != tag_len) goto invalid;
             }
         }
         char provider[128], layout[16];
@@ -342,13 +360,36 @@ static Release *parse_entries(cJSON *entries, size_t *count) {
             !text_field(entry, "artworkLayout", layout, sizeof layout, true) ||
             (strcmp(layout, "wide") && strcmp(layout, "ambient")))
             goto invalid;
-        for (size_t j = 0; j < i; j++)
-            if (!strcmp(releases[j].id, releases[i].id) ||
-                (!strcmp(releases[j].game_id, releases[i].game_id) &&
-                 strcmp(releases[j].platform, releases[i].platform)))
+        size_t pos = (size_t)(hash_text(releases[i].id) & mask);
+        while (id_slots[pos]) {
+            if (!strcmp(releases[id_slots[pos] - 1].id, releases[i].id))
                 goto invalid;
+            pos = (pos + 1) & mask;
+        }
+        id_slots[pos] = i + 1;
+        if (*releases[i].game_id) {
+            pos = (size_t)(hash_text(releases[i].game_id) & mask);
+            bool seen = false;
+            while (game_slots[pos]) {
+                const Release *prior = &releases[game_slots[pos] - 1];
+                if (!strcmp(prior->game_id, releases[i].game_id)) {
+                    if (strcmp(prior->platform, releases[i].platform))
+                        goto invalid;
+                    seen = true;
+                    break;
+                }
+                pos = (pos + 1) & mask;
+            }
+            if (!seen) {
+                game_slots[pos] = i + 1;
+                if (releases[i].addon_id[0]) addons++;
+                else games++;
+            }
+        }
         i++;
     }
+    free(id_slots);
+    free(game_slots);
     Release *test = &releases[n];
     copy_text(test->id, sizeof test->id, "orbit-network-check");
     copy_text(test->title, sizeof test->title, "Orbit connection test");
@@ -357,52 +398,104 @@ static Release *parse_entries(cJSON *entries, size_t *count) {
     copy_text(test->sha256, sizeof test->sha256, "a36dda207c36db5818729c54e7ad4e8b0c6fba847491ba64f372c1a2037b6d5c");
     test->size = 1084;
     *count = n + 1;
+    *game_count = games;
+    *addon_count = addons;
     return releases;
 invalid:
+    free(id_slots);
+    free(game_slots);
     free(releases);
     return NULL;
 }
-static Release *parse_feed_entries(cJSON *entries, cJSON *addons, size_t *count) {
-    if (!cJSON_IsArray(entries) || !cJSON_IsArray(addons) ||
-        cJSON_GetArraySize(entries) + cJSON_GetArraySize(addons) > ORBIT_MAX_RELEASES) return NULL;
+static Release *parse_feed_entries(cJSON *entries, cJSON *addons, size_t *count,
+                                   size_t *game_count, size_t *addon_count) {
+    if (!cJSON_IsArray(entries) || !cJSON_IsArray(addons)) return NULL;
+    int entry_size = cJSON_GetArraySize(entries), addon_size = cJSON_GetArraySize(addons);
+    if (entry_size < 0 || addon_size < 0 ||
+        (size_t)entry_size + (size_t)addon_size > ORBIT_MAX_RELEASES) return NULL;
+    size_t en = (size_t)entry_size, an = (size_t)addon_size;
+    size_t ecap = map_capacity(en), emask = ecap - 1;
+    size_t acap = an ? map_capacity(an) : 0, amask = acap ? acap - 1 : 0;
     cJSON *combined = cJSON_Duplicate(entries, true), *entry;
-    if (!combined) return NULL;
-    cJSON_ArrayForEach(entry, entries)
-        if (*json_text(entry, "addonId")) { cJSON_Delete(combined); return NULL; }
+    const cJSON **entry_items = en ? malloc(en * sizeof *entry_items) : NULL;
+    size_t *ehead = calloc(ecap, sizeof *ehead);
+    size_t *enext = en ? calloc(en, sizeof *enext) : NULL;
+    const cJSON **aid_slots = an ? calloc(acap, sizeof *aid_slots) : NULL;
+    const cJSON **cid_slots = an ? calloc(acap, sizeof *cid_slots) : NULL;
+    if (!combined || !ehead || (en && (!entry_items || !enext)) ||
+        (an && (!aid_slots || !cid_slots))) goto invalid;
+    size_t idx = 0;
+    cJSON_ArrayForEach(entry, entries) {
+        if (*json_text(entry, "addonId")) goto invalid;
+        entry_items[idx] = entry;
+        size_t bucket = (size_t)(hash_text(json_text(entry, "gameId")) & emask);
+        enext[idx] = ehead[bucket];
+        ehead[bucket] = idx + 1;
+        idx++;
+    }
     cJSON_ArrayForEach(entry, addons) {
         const char *aid = json_text(entry, "addonId"), *base = json_text(entry, "baseGameId");
+        const char *base_title = json_text(entry, "baseGameTitle");
+        const char *platform = json_text(entry, "platform"), *cid = json_text(entry, "contentId");
         bool found = false;
         if (!*aid || strcmp(aid, json_text(entry, "gameId"))) goto invalid;
-        cJSON *game;
-        cJSON_ArrayForEach(game, entries) {
-            if (!strcmp(json_text(game, "gameId"), aid)) goto invalid;
+        for (size_t cur = ehead[hash_text(aid) & emask]; cur; cur = enext[cur - 1])
+            if (!strcmp(json_text(entry_items[cur - 1], "gameId"), aid)) goto invalid;
+        for (size_t cur = ehead[hash_text(base) & emask]; cur; cur = enext[cur - 1]) {
+            const cJSON *game = entry_items[cur - 1];
             if (!strcmp(json_text(game, "gameId"), base) &&
-                !strcmp(json_text(game, "title"), json_text(entry, "baseGameTitle")) &&
-                !strcmp(json_text(game, "platform"), json_text(entry, "platform"))) found = true;
+                !strcmp(json_text(game, "title"), base_title) &&
+                !strcmp(json_text(game, "platform"), platform)) {
+                found = true;
+                break;
+            }
         }
         const cJSON *contents = cJSON_GetObjectItemCaseSensitive(entry, "contents");
         if (!found || !cJSON_IsArray(contents) || cJSON_GetArraySize(contents) < 1 || cJSON_GetArraySize(contents) > 128) goto invalid;
         const cJSON *item;
         cJSON_ArrayForEach(item, contents)
             if (!cJSON_IsString(item) || !*item->valuestring || strlen(item->valuestring) >= 256) goto invalid;
-        const cJSON *prior;
-        cJSON_ArrayForEach(prior, combined) {
-            const char *previous = json_text(prior, "addonId");
-            if (!*previous) continue;
-            if (!strcmp(previous, aid)) {
+        size_t pos = (size_t)(hash_text(aid) & amask);
+        while (aid_slots[pos]) {
+            const cJSON *prior = aid_slots[pos];
+            if (!strcmp(json_text(prior, "addonId"), aid)) {
                 const char *keys[] = {"baseGameId", "baseGameTitle", "title", "addonType"};
                 for (size_t k = 0; k < sizeof keys / sizeof keys[0]; k++)
                     if (strcmp(json_text(prior, keys[k]), json_text(entry, keys[k]))) goto invalid;
-            } else if (*json_text(entry, "contentId") &&
-                       !strcmp(json_text(prior, "contentId"), json_text(entry, "contentId"))) goto invalid;
+                break;
+            }
+            pos = (pos + 1) & amask;
+        }
+        if (!aid_slots[pos]) aid_slots[pos] = entry;
+        if (*cid) {
+            pos = (size_t)(hash_text(cid) & amask);
+            while (cid_slots[pos]) {
+                const cJSON *prior = cid_slots[pos];
+                if (!strcmp(json_text(prior, "contentId"), cid)) {
+                    if (strcmp(json_text(prior, "addonId"), aid)) goto invalid;
+                    break;
+                }
+                pos = (pos + 1) & amask;
+            }
+            if (!cid_slots[pos]) cid_slots[pos] = entry;
         }
         cJSON *copy = cJSON_Duplicate(entry, true);
         if (!copy || !cJSON_AddItemToArray(combined, copy)) { cJSON_Delete(copy); goto invalid; }
     }
-    Release *result = parse_entries(combined, count);
+    free(entry_items);
+    free(ehead);
+    free(enext);
+    free(aid_slots);
+    free(cid_slots);
+    Release *result = parse_entries(combined, count, game_count, addon_count);
     cJSON_Delete(combined);
     return result;
 invalid:
+    free(entry_items);
+    free(ehead);
+    free(enext);
+    free(aid_slots);
+    free(cid_slots);
     cJSON_Delete(combined);
     return NULL;
 }
@@ -420,16 +513,18 @@ int catalog_init(void) {
     cJSON *entries = cJSON_DetachItemFromObjectCaseSensitive(feed, "releases");
     cJSON *addons = cJSON_DetachItemFromObjectCaseSensitive(feed, "addons");
     cJSON_Delete(feed);
-    size_t count;
-    Release *releases = valid ? parse_feed_entries(entries, addons, &count) : NULL;
+    size_t count = 0, games = 0, addon_games = 0;
+    Release *releases = valid ? parse_feed_entries(entries, addons, &count, &games, &addon_games) : NULL;
     if (!releases) { cJSON_Delete(entries); cJSON_Delete(addons); return -1; }
+    free(orbit.releases);
     orbit.catalog = entries;
     orbit.addons = addons;
     orbit.catalog_revision = catalog_revision;
     refresh.feed_version = version;
+    refresh.game_count = games;
+    refresh.addon_count = addon_games;
+    orbit.releases = releases;
     orbit.release_count = count;
-    memcpy(orbit.releases, releases, count * sizeof *releases);
-    free(releases);
     catalog_replaced_locked(); /* Startup: no other thread runs yet. */
     return 0;
 }
@@ -488,14 +583,14 @@ static int apply(const char *data, size_t length, bool cache, char *error, size_
     /* Old local caches contain only games. They cannot supply add-on rows. */
     if (!addons && cache && json_int(feed, "feedVersion") < 8)
         addons = cJSON_AddArrayToObject(feed, "addons");
-    size_t count = 0;
+    size_t count = 0, games = 0, addon_games = 0;
     unsigned version = 0;
-    Release *releases = NULL;
+    Release *releases = NULL, *old_releases = NULL;
     if (!cJSON_IsObject(feed) || end != (char *)plain + plain_length || !cJSON_IsNumber(schema) || schema->valuedouble != 1 ||
         !cJSON_IsNumber(rev) || !isfinite(rev->valuedouble) || rev->valuedouble < 1 ||
         rev->valuedouble > 2147483647 || floor(rev->valuedouble) != rev->valuedouble ||
         !feed_version(feed, cache, &version) ||
-        !(releases = parse_feed_entries(entries, addons, &count))) {
+        !(releases = parse_feed_entries(entries, addons, &count, &games, &addon_games))) {
         copy_text(error, cap, "The catalogue update is invalid. Your current catalogue is unchanged.");
         cJSON_Delete(feed);
         OPENSSL_cleanse(plain, plain_length);
@@ -546,16 +641,21 @@ static int apply(const char *data, size_t length, bool cache, char *error, size_
         cJSON_Delete(orbit.addons);
         orbit.catalog = entries;
         orbit.addons = addons;
-        memcpy(orbit.releases, releases, count * sizeof *releases);
+        old_releases = orbit.releases;
+        orbit.releases = releases;
+        releases = NULL;
         orbit.release_count = count;
         orbit.catalog_revision = revision;
         catalog_replaced_locked();
         refresh.feed_version = version;
+        refresh.game_count = games;
+        refresh.addon_count = addon_games;
         refresh.cached = true;
         refresh.updated = time(NULL);
         result = 0;
     }
     pthread_mutex_unlock(&orbit.mutex);
+    free(old_releases);
     free(releases);
     free(migrated);
     cJSON_Delete(feed);
@@ -723,21 +823,13 @@ void catalog_stop(void) {
 cJSON *catalog_status(void) {
     cJSON *o = cJSON_CreateObject();
     pthread_mutex_lock(&orbit.mutex);
-    size_t games = 0, addons = 0;
-    for (size_t i = 0; i < orbit.release_count; i++) {
-        if (!*orbit.releases[i].game_id) continue;
-        bool seen = false;
-        for (size_t j = 0; j < i; j++)
-            if (!strcmp(orbit.releases[i].game_id, orbit.releases[j].game_id)) { seen = true; break; }
-        if (!seen) { if (orbit.releases[i].addon_id[0]) addons++; else games++; }
-    }
     cJSON_AddBoolToObject(o, "available", refresh.started);
     cJSON_AddBoolToObject(o, "busy", refresh.busy || refresh.pending);
     cJSON_AddBoolToObject(o, "cached", refresh.cached);
     cJSON_AddNumberToObject(o, "revision", orbit.catalog_revision);
     cJSON_AddNumberToObject(o, "feedVersion", refresh.feed_version);
-    cJSON_AddNumberToObject(o, "gameCount", (double)games);
-    cJSON_AddNumberToObject(o, "addonCount", (double)addons);
+    cJSON_AddNumberToObject(o, "gameCount", (double)refresh.game_count);
+    cJSON_AddNumberToObject(o, "addonCount", (double)refresh.addon_count);
     cJSON_AddNumberToObject(o, "checkedAt", (double)refresh.checked);
     cJSON_AddNumberToObject(o, "updatedAt", (double)refresh.updated);
     cJSON_AddNumberToObject(o, "checkAfter", (double)refresh.check_after);

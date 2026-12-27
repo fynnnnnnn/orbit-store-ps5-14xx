@@ -15,17 +15,13 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
-/* Keep the large empty catalogue in BSS. Embedding it in the initialized Orbit
- * object writes megabytes of zeroes into both the runtime and public ELF. */
-static Release releases[ORBIT_MAX_RELEASES + 1];
 /* The range splits older builds can read; a finished download is saved as one range. */
 static bool legacy_ranges(const Job *j) {
     unsigned n = j->range_count;
     return n == 1 || n == 2 || n == 4 || n == 8;
 }
 static bool whole_range(const Job *j) { return !strcmp(j->status, "complete") && !legacy_ranges(j); }
-Orbit orbit = {.releases = releases,
-               .mutex = PTHREAD_MUTEX_INITIALIZER,
+Orbit orbit = {.mutex = PTHREAD_MUTEX_INITIALIZER,
                .changed = PTHREAD_COND_INITIALIZER,
                .port = ORBIT_HTTP_PORT,
                .state_fd = -1,

@@ -15,7 +15,7 @@
 #define ORBIT_MAX_DOWNLOADS 8
 #define ORBIT_DEFAULT_DOWNLOADS 1
 #define ORBIT_MAX_STORAGE 17
-#define ORBIT_MAX_RELEASES 8192
+#define ORBIT_MAX_RELEASES 16384
 #define ORBIT_THREAD_STACK (1024 * 1024)
 /* Connections per download: the setting's range (1–64), and its default. */
 #define ORBIT_MAX_RANGES 64
@@ -120,7 +120,7 @@ typedef struct {
     pthread_t workers[ORBIT_MAX_DOWNLOADS];
     unsigned worker_count, concurrent_downloads;
     DownloadPolicy download_policy;
-    Release *releases; /* Fixed backing array, including the connection diagnostic. */
+    Release *releases; /* Dynamically allocated backing array, including the connection diagnostic. */
     size_t release_count;
     cJSON *catalog, *addons; /* Base-game and add-on APIs remain separate. */
     unsigned catalog_revision;

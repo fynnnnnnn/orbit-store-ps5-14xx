@@ -492,6 +492,9 @@ int main(int argc, char **argv) {
     curl_global_cleanup();
     cJSON_Delete(orbit.catalog);
     cJSON_Delete(orbit.addons);
+    free(orbit.releases);
+    orbit.releases = NULL;
+    orbit.release_count = 0;
     diagnostics_stage("shutdown", "ok", 0);
     int loader = atomic_load(&restart_loader);
     /* Told to stop by a signal: that wins over a restart an update asked for around the same time. */

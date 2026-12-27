@@ -5,7 +5,7 @@
 /* Scraping resistance only: the key is distributed with the application and
  * corresponding source. This is not a signing key or an access-control boundary. */
 #define CATALOG_SEAL_OVERHEAD 40u
-#define CATALOG_SEAL_LIMIT (16u * 1024u * 1024u)
+#define CATALOG_SEAL_LIMIT (32u * 1024u * 1024u)
 /* The repository's own games, releases and add-ons envelopes are read only by the
  * catalogue tools, never by the console, so they may be larger than a feed. */
 #define CATALOG_SOURCE_LIMIT (64u * 1024u * 1024u)
