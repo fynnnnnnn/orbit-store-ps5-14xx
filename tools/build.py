@@ -104,13 +104,14 @@ def run(cmd, cwd=ROOT):
     return res.stdout
 
 
-def compile_parallel(tasks, label, workers=None):
+def compile_parallel(tasks, label, workers=None, dep_mtime=0.0):
     t0 = time.time()
     workers = workers or min(os.cpu_count() or 4, 8)
     todo = []
     for src_p, obj_p, cmd in tasks:
         obj_p.parent.mkdir(parents=True, exist_ok=True)
-        if obj_p.exists() and obj_p.stat().st_mtime >= src_p.stat().st_mtime:
+        newest_input = max(src_p.stat().st_mtime, dep_mtime)
+        if obj_p.exists() and obj_p.stat().st_mtime >= newest_input:
             continue
         todo.append((src_p, obj_p, cmd))
     if not todo:
@@ -336,7 +337,13 @@ def main():
         op = bdir / f"c_{sp.relative_to(ROOT).as_posix().replace('/', '_')}.o"
         c_objs.append(op)
         c_tasks.append((sp, op, [CLANG, *PS5_BASE_FLAGS, *cflags, "-c", str(sp), "-o", str(op)]))
-    compile_parallel(c_tasks, "orbit-c")
+    hdr_files = (
+        list((ROOT / "backend").glob("*.h"))
+        + list((ROOT / "launcher").glob("*.h"))
+        + list((ROOT / "build" / "generated").glob("*.h"))
+    )
+    hdr_mtime = max((h.stat().st_mtime for h in hdr_files if h.exists()), default=0.0)
+    compile_parallel(c_tasks, "orbit-c", dep_mtime=hdr_mtime)
 
     archive_libs = [
         str(sqlite_obj), "-larchive", "-llzma", "-lzstd", "-lbz2", "-lz",

@@ -119,7 +119,8 @@ static bool permitted_url(const char *url, bool asset) {
     return test_url(url) ||
            (!asset ? !strcmp(url, FEED)
                    : !strncmp(url, RELEASE_BASE, strlen(RELEASE_BASE)) ||
-                         !strncmp(url, "https://release-assets.githubusercontent.com/", 45));
+                         !strncmp(url, "https://release-assets.githubusercontent.com/", 45) ||
+                         !strncmp(url, "https://objects.githubusercontent.com/", 38));
 }
 static int fetch(const char *url, Buffer *buffer, char *error, size_t cap) {
     char current[4096];

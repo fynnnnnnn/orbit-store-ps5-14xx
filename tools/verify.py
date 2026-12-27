@@ -3,6 +3,7 @@
 import hashlib
 import os
 import pathlib
+import re
 import subprocess
 import sys
 
@@ -39,8 +40,15 @@ has_ann = b"fynnnnnnn/orbit-store-ps5-14xx/main/announcements.json" in raw
 no_old_feeds = b"raw.githubusercontent.com/saawant12/orbit-store-ps5/" not in raw
 has_fallback = b"sceAppInstUtilAppInstallAll" in raw
 under_limit = len(raw) <= 64 * 1024 * 1024
+ver_match = re.search(r'#define\s+ORBIT_VERSION\s+"([^"]+)"', (ROOT / "backend" / "orbit.h").read_text())
+expected_ver = ver_match.group(1) if ver_match else ""
+ua_marker = f"Orbit-Store/{expected_ver}".encode("utf-8")
+runtime_elf = ROOT / "build" / "orbit_runtime.elf"
+ver_in_store = bool(expected_ver) and ua_marker in raw
+ver_in_runtime = (not runtime_elf.exists()) or (bool(expected_ver) and ua_marker in runtime_elf.read_bytes())
 
 print(f"File:      {elf.name} ({len(raw):,} bytes, {'OK' if under_limit else 'OVER 64 MiB!'})")
+print(f"Version:   {expected_ver} (store={'OK' if ver_in_store else 'STALE!'} runtime={'OK' if ver_in_runtime else 'STALE!'})")
 print(f"SHA-256:   {hashlib.sha256(raw).hexdigest()}")
 print(f"NEEDED:    {needed}")
 print(f"FW table:  14.22={c1422}  14.40={c1440}  14.42={c1442}")
@@ -50,6 +58,7 @@ print(f"14.xx tile fallback: {'OK' if has_fallback else 'MISSING'}")
 
 if not (
     c1440 >= 2 and has_cat and has_upd and has_ann and no_old_feeds and has_fallback and under_limit
+    and ver_in_store and ver_in_runtime
     and needed[:2] == ["libSceIpmi.sprx", "libSceAppInstUtil.sprx"]
 ):
     sys.exit("FAILED verification checks")
