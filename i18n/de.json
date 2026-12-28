@@ -2138,5 +2138,8 @@
     "other": "{count} Apps"
   },
   "This homebrew app is already in Downloads for that drive.": "Diese Homebrew-App ist für dieses Laufwerk bereits unter Downloads.",
+  "This homebrew app does not have a valid GitHub release.": "Diese Homebrew-App hat kein gültiges GitHub-Release.",
+  "This homebrew release does not provide a verified GitHub download.": "Dieses Homebrew-Release bietet keinen geprüften GitHub-Download.",
+  "Open the homebrew app details first so its verified release loads.": "Öffne zuerst die Details der Homebrew-App, damit das geprüfte Release geladen wird.",
   "The GitHub release file could not be downloaded. Refresh Homebrew and try again.": "Die GitHub-Release-Datei konnte nicht heruntergeladen werden. Aktualisiere Homebrew und versuche es erneut."
 }

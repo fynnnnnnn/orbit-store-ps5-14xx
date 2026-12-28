@@ -151,12 +151,23 @@ static void clean_text_copy(char *out, size_t cap, const char *s) {
     if (!cap) return;
     if (!s) { out[0] = 0; return; }
     size_t j = 0;
-    for (const unsigned char *p = (const unsigned char *)s; *p && j + 1 < cap; p++) {
+    const unsigned char *p = (const unsigned char *)s;
+    for (; *p && j + 1 < cap; p++) {
         if (*p < 32 || *p == 127) {
             if (*p == '\n' || *p == '\t') out[j++] = ' ';
             continue;
         }
         out[j++] = (char)*p;
+    }
+    /* If truncated mid-UTF-8 sequence, drop the trailing incomplete bytes. */
+    if (*p && j) {
+        size_t tail = j;
+        while (tail && ((unsigned char)out[tail - 1] & 0xc0) == 0x80) tail--;
+        if (tail && (unsigned char)out[tail - 1] >= 0xc0) {
+            unsigned char lead = (unsigned char)out[tail - 1];
+            size_t need = (lead & 0xe0) == 0xc0 ? 2 : (lead & 0xf0) == 0xe0 ? 3 : 4;
+            if (j - (tail - 1) < need) j = tail - 1;
+        }
     }
     out[j] = 0;
 }
@@ -203,6 +214,13 @@ static void make_filename(const char *title_id, const char *version, const char 
     snprintf(out, cap, "%s-%s.%s", title_id, ver, format);
 }
 
+#ifndef ORBIT_TEST
+static bool host_suffix(const char *host, const char *ending) {
+    size_t a = strlen(host), b = strlen(ending);
+    return a > b && !strcmp(host + a - b, ending);
+}
+#endif
+
 bool homebrew_transfer_url_allowed(const char *url) {
     if (!url || strlen(url) > 8192) return false;
     CURLU *parsed = curl_url();
@@ -221,10 +239,8 @@ bool homebrew_transfer_url_allowed(const char *url) {
 #else
     ok = ok && !strcmp(scheme, "https") && (!port || !strcmp(port, "443")) &&
          (!strcmp(host, "github.com") ||
-          !strcmp(host, "release-assets.githubusercontent.com") ||
-          !strcmp(host, "objects.githubusercontent.com") ||
-          !strcmp(host, "github-releases.githubusercontent.com") ||
-          !strcmp(host, "codeload.github.com"));
+          !strcmp(host, "codeload.github.com") ||
+          host_suffix(host, ".githubusercontent.com"));
 #endif
     curl_free(host); curl_free(scheme); curl_free(port); curl_free(user);
     curl_free(password); curl_free(fragment); curl_url_cleanup(parsed);
@@ -681,7 +697,9 @@ static void fetch_detail_worker(CURL *curl, const char *id) {
     if (valid_https_url(source_repo, 512)) cJSON_AddStringToObject(detail, "sourceRepo", source_repo);
     if (valid_https_url(page, 512)) cJSON_AddStringToObject(detail, "page", page);
 
+    char tid_copy[sizeof ((DetailSlot *)0)->title_id];
     char artifact_copy[sizeof ((DetailSlot *)0)->artifact_url];
+    copy_text(tid_copy, sizeof tid_copy, tid);
     copy_text(artifact_copy, sizeof artifact_copy, artifact);
     cJSON_Delete(raw);
 
@@ -689,7 +707,7 @@ static void fetch_detail_worker(CURL *curl, const char *id) {
     pthread_mutex_lock(&hb.mutex);
     DetailSlot *ready_slot = find_detail_locked(id);
     if (ready_slot) {
-        copy_text(ready_slot->title_id, sizeof ready_slot->title_id, tid);
+        copy_text(ready_slot->title_id, sizeof ready_slot->title_id, tid_copy);
         copy_text(ready_slot->name, sizeof ready_slot->name, name);
         copy_text(ready_slot->version, sizeof ready_slot->version, version);
         copy_text(ready_slot->format, sizeof ready_slot->format, fmt);
