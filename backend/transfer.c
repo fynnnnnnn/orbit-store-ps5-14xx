@@ -7,6 +7,7 @@
 #include "viking_session.h"
 #include "debrid.h"
 #include "extract.h"
+#include "fs_sync.h"
 #include <openssl/crypto.h>
 #include "provider_network.h"
 #include "homebrew.h"
@@ -1047,32 +1048,6 @@ finish_benchmark:
     return out;
 }
 #endif
-typedef enum {
-    SYNC_OK = 0,
-    SYNC_UNSUPPORTED = 1,
-    SYNC_ERROR = -1,
-} SyncResult;
-
-static SyncResult sync_fd(int fd, bool directory, int *err_out) {
-    if (err_out) *err_out = 0;
-    int rc;
-    do rc = fsync(fd);
-    while (rc != 0 && errno == EINTR);
-    if (rc == 0)
-        return SYNC_OK;
-    int err = errno;
-    if (err_out) *err_out = err;
-    /* External exFAT / non-POSIX drives (such as PS5 USB storage) may reject
-     * directory fsync with EINVAL/EOPNOTSUPP/ENOSYS/EBADF; do not block downloads. */
-    if (directory && (err == EINVAL || err == EOPNOTSUPP || err == ENOSYS || err == EBADF
-#if defined(ENOTSUP) && ENOTSUP != EOPNOTSUPP
-                      || err == ENOTSUP
-#endif
-                      ))
-        return SYNC_UNSUPPORTED;
-    return SYNC_ERROR;
-}
-
 static bool checksum(Transfer *t) {
     if (!t->release->sha256[0])
         return true;
@@ -1241,16 +1216,19 @@ static int extract_job(Job *j, int dir, const char *partial, char *note, size_t 
         snprintf(note, note_cap, "Extracted. %s was in use, so the archive was kept as %s.",
                  j->filename, partial);
     int sync_err = 0;
-    if (sync_fd(dir, true, &sync_err) == SYNC_ERROR) {
-        fprintf(stderr,
-                "Orbit transfer: directory fsync failed after extraction for job %s (errno=%d: %s)\n",
-                j->id, sync_err, strerror(sync_err));
+    bool dir_sync_failed = orbit_sync_dir_failed(dir, &sync_err);
+    if (dir_sync_failed || x.sync_unconfirmed) {
+        int report_err = dir_sync_failed ? sync_err : x.sync_errno;
+        if (dir_sync_failed)
+            fprintf(stderr,
+                    "Orbit transfer: directory fsync failed after extraction for job %s (errno=%d: %s)\n",
+                    j->id, report_err, strerror(report_err));
         if (sync_unconfirmed) *sync_unconfirmed = true;
         if (!note[0])
             copy_text(note, note_cap,
                       "Completed, but drive sync could not be confirmed. Check files before disconnecting storage.");
         pthread_mutex_lock(&orbit.mutex);
-        diagnostics_event_locked("sync-warning", j, 0, sync_err);
+        diagnostics_event_locked("sync-warning", j, 0, report_err);
         pthread_mutex_unlock(&orbit.mutex);
     }
     pthread_mutex_lock(&orbit.mutex);
@@ -1508,7 +1486,7 @@ static void run_job(Job *j) {
         /* Persist the layout before starting the writer or writing any tail.
          * Single-connection downloads also use a durable cursor, not st_size. */
         int pre_sync_err = 0;
-        if (sync_fd(t.fd, false, &pre_sync_err) == SYNC_ERROR) {
+        if (orbit_sync_file_failed(t.fd, &pre_sync_err)) {
             fprintf(stderr, "Orbit transfer: pre-range fsync failed for job %s (errno=%d: %s)\n",
                     j->id, pre_sync_err, strerror(pre_sync_err));
             copy_text(t.error, sizeof t.error,
@@ -1601,7 +1579,7 @@ static void run_job(Job *j) {
     }
     /* Ensure file data is flushed to storage before publishing or marking archive ready. */
     int file_sync_err = 0;
-    if (sync_fd(t.fd, false, &file_sync_err) == SYNC_ERROR) {
+    if (orbit_sync_file_failed(t.fd, &file_sync_err)) {
         fprintf(stderr, "Orbit transfer: file fsync failed for job %s (errno=%d: %s)\n",
                 j->id, file_sync_err, strerror(file_sync_err));
         pthread_mutex_lock(&orbit.mutex);
@@ -1665,7 +1643,7 @@ static void run_job(Job *j) {
     } else
         unlinkat(dir, partial, 0);
     int dir_sync_err = 0;
-    if (sync_fd(dir, true, &dir_sync_err) == SYNC_ERROR) {
+    if (orbit_sync_dir_failed(dir, &dir_sync_err)) {
         fprintf(stderr, "Orbit transfer: directory fsync failed for job %s (errno=%d: %s)\n",
                 j->id, dir_sync_err, strerror(dir_sync_err));
         sync_unconfirmed = true;
@@ -1691,7 +1669,7 @@ finish:
         int close_sync_err = 0;
         bool synced = true;
         if (!j->segmented)
-            synced = sync_fd(t.fd, false, &close_sync_err) != SYNC_ERROR;
+            synced = !orbit_sync_file_failed(t.fd, &close_sync_err);
         if (!synced) {
             fprintf(stderr, "Orbit transfer: partial fsync failed for job %s (errno=%d: %s)\n",
                     j->id, close_sync_err, strerror(close_sync_err));

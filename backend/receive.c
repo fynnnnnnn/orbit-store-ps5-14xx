@@ -3,6 +3,7 @@
 #include "receive.h"
 #include "packages.h"
 #include "extract.h"
+#include "fs_sync.h"
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -183,7 +184,7 @@ static int receiver_dir(const Job *pin, const char *folder, bool create) {
         next = strchr(part, '/');
         if (next) *next++ = 0;
         int child = -1;
-        if ((!create || first || !mkdirat(fd, part, 0755) || errno == EEXIST) && !fsync(fd))
+        if ((!create || first || !mkdirat(fd, part, 0755) || errno == EEXIST) && !orbit_sync_dir_failed(fd, NULL))
             child = openat(fd, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
         if (first && child >= 0 && bundle.id[0]) {
             char expected[64];
@@ -285,14 +286,14 @@ static int save(const Receiver *r) {
     int result = fd < 0 ? -1 : allwrite(fd, s, strlen(s));
     free(s);
     if (fd >= 0) {
-        if (fsync(fd))
+        if (orbit_sync_file_failed(fd, NULL))
             result = -1;
         if (close(fd))
             result = -1;
     }
     if (!result && renameat(orbit.state_fd, "receive.tmp", orbit.state_fd, "receive.json"))
         result = -1;
-    if (!result && fsync(orbit.state_fd))
+    if (!result && orbit_sync_dir_failed(orbit.state_fd, NULL))
         result = -1;
     return result;
 }
@@ -323,11 +324,11 @@ static int bundle_save(void) {
     int result = fd < 0 ? -1 : allwrite(fd, s, strlen(s));
     free(s);
     if (fd >= 0) {
-        if (fsync(fd)) result = -1;
+        if (orbit_sync_file_failed(fd, NULL)) result = -1;
         if (close(fd)) result = -1;
     }
     if (!result && renameat(orbit.state_fd, "receive-bundle.tmp", orbit.state_fd, "receive-bundle.json")) result = -1;
-    if (!result && fsync(orbit.state_fd)) result = -1;
+    if (!result && orbit_sync_dir_failed(orbit.state_fd, NULL)) result = -1;
     return result;
 }
 static void digest_text(const unsigned char *hash, char *out) {
@@ -598,7 +599,7 @@ static int publish_access(int fd, mode_t mode) {
 #ifdef ORBIT_TEST
     if (getenv("ORBIT_TEST_RECEIVE_PERMISSION_FAILURE")) { errno = EACCES; return -1; }
 #endif
-    if (fchmod(fd, mode) || fsync(fd) || fstat(fd, &st) ||
+    if (fchmod(fd, mode) || orbit_sync_file_failed(fd, NULL) || fstat(fd, &st) ||
         (st.st_mode & mode) != mode || (st.st_mode & 07000)) return -1;
     return 0;
 }
@@ -679,7 +680,8 @@ static bool recover_published(Receiver *r, int dir) {
                        (uint64_t)stage.st_ino != r->file_inode))
             fail(r, "The partial file changed. It was not modified.");
         else if ((found && errno != ENOENT) || st.st_nlink != (found ? 1 : 2) ||
-                 (!found && unlinkat(dir, path, 0)) || publish_access(fd, published_mode(r->pin.filename)) || fsync(dir))
+                 (!found && unlinkat(dir, path, 0)) || publish_access(fd, published_mode(r->pin.filename)) ||
+                 orbit_sync_dir_failed(dir, NULL))
             fail(r, "Could not confirm the completed file on disk. Retry after checking storage.");
         else
             copy_text(r->state, sizeof r->state, "complete");
@@ -784,7 +786,7 @@ static void execute(Receiver *r, const char *action, unsigned char *data, size_t
         else {
             if (fd >= 0)
                 close(fd);
-            if ((unlinkat(dir, path, 0) && errno != ENOENT) || fsync(dir))
+            if ((unlinkat(dir, path, 0) && errno != ENOENT) || orbit_sync_dir_failed(dir, NULL))
                 fail(r, "Could not remove the partial file.");
             else {
                 r->offset = 0;
@@ -811,7 +813,7 @@ static void execute(Receiver *r, const char *action, unsigned char *data, size_t
         return;
     }
     if (create) {
-        if (fsync(fd) || fsync(dir))
+        if (orbit_sync_file_failed(fd, NULL) || orbit_sync_dir_failed(dir, NULL))
             fail(r, "Cannot save the new partial file.");
         else
             copy_text(r->state, sizeof r->state, "ready");
@@ -852,7 +854,7 @@ static void execute(Receiver *r, const char *action, unsigned char *data, size_t
             unlinkat(dir, path, 0);
             copy_text(r->state, sizeof r->state, "complete");
         }
-        if (!strcmp(r->state, "complete") && fsync(dir))
+        if (!strcmp(r->state, "complete") && orbit_sync_dir_failed(dir, NULL))
             fail(r, "File published, but directory durability could not be confirmed.");
     }
     close(fd);
@@ -967,7 +969,7 @@ static void *worker(void *unused) {
             }
 #endif
             double synced = seconds_now();
-            if (next.offset > previous_offset && (disk.fd < 0 || fsync(disk.fd))) {
+            if (next.offset > previous_offset && (disk.fd < 0 || orbit_sync_file_failed(disk.fd, NULL))) {
                 next.offset = previous_offset;
                 fail(&next, "Could not persist transfer progress. Stop and check console storage.");
             }
@@ -1042,9 +1044,9 @@ static int handoff_save(const char *owner) {
     if (!text) return -1;
     int fd = openat(orbit.state_fd, "receive-handoff.tmp", O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
     int result = fd < 0 ? -1 : allwrite(fd, text, strlen(text)); free(text);
-    if (fd >= 0) { if (fsync(fd)) result = -1; if (close(fd)) result = -1; }
+    if (fd >= 0) { if (orbit_sync_file_failed(fd, NULL)) result = -1; if (close(fd)) result = -1; }
     if (!result && renameat(orbit.state_fd, "receive-handoff.tmp", orbit.state_fd, "receive-handoff.json")) result = -1;
-    if (!result && fsync(orbit.state_fd)) result = -1;
+    if (!result && orbit_sync_dir_failed(orbit.state_fd, NULL)) result = -1;
     return result;
 }
 static int handoff_load(void) {
@@ -1574,7 +1576,8 @@ static int bundle_start(const char *id, const cJSON *input, const char *owner, c
     }
     if (!fstatat(dir, name, &st, AT_SYMLINK_NOFOLLOW) || errno != ENOENT)
         *message = "A file or folder with this name already exists on the drive. Orbit will not overwrite it.";
-    else if (mkdirat(dir, folder, 0755) || fstatat(dir, folder, &st, AT_SYMLINK_NOFOLLOW) || fsync(dir))
+    else if (mkdirat(dir, folder, 0755) || fstatat(dir, folder, &st, AT_SYMLINK_NOFOLLOW) ||
+             orbit_sync_dir_failed(dir, NULL))
         *message = "Could not create the folder on the drive.";
     if (*message) {
         close(dir);
@@ -1634,7 +1637,7 @@ static int bundle_commit(const cJSON *input, const char **message) {
         *message = "A file or folder with this name already exists on the drive. Orbit will not overwrite it.";
     else if (bundle_access(dir, moved ? bundle.name : folder))
         *message = "Could not save the folder transfer. Check console storage.";
-    else if (!moved && (renameat(dir, folder, dir, bundle.name) || fsync(dir)))
+    else if (!moved && (renameat(dir, folder, dir, bundle.name) || orbit_sync_dir_failed(dir, NULL)))
         *message = "Could not move the folder into place.";
     close(dir);
     if (*message) return 409;
@@ -1675,7 +1678,7 @@ static int bundle_cancel(const char **message) {
         return 409;
     }
     int removed = extract_remove_tree(dir, folder, path);
-    if (!removed) fsync(dir);
+    if (!removed) (void)orbit_sync_dir_failed(dir, NULL);
     close(dir);
     if (removed) {
         *message = "Could not remove the partial folder.";
@@ -1703,9 +1706,9 @@ static int bundle_mkdir(const cJSON *input, const char **message) {
         *message = "Could not create the folder on the drive.";
         return 409;
     }
-    int rc = fsync(fd);
+    bool sync_failed = orbit_sync_dir_failed(fd, NULL);
     close(fd);
-    if (rc) { *message = "Could not save the folder transfer. Check console storage."; return 503; }
+    if (sync_failed) { *message = "Could not save the folder transfer. Check console storage."; return 503; }
     return 200;
 }
 int receive_bundle(const char *action, const cJSON *input, const char *owner, char *error, size_t cap) {

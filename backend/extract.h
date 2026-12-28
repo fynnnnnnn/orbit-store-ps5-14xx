@@ -18,6 +18,8 @@ typedef struct {
     void (*progress)(void *context, int64_t written);
     void *context;
     char output[160]; /* Published name on success. */
+    bool sync_unconfirmed; /* Set when files were published, but final directory fsync failed. */
+    int sync_errno;
 } Extraction;
 /* 0 on success, 1 when paused or cancelled, -1 with error set, -2 when no
  * password opened it (error set). The staging folder is always removed unless

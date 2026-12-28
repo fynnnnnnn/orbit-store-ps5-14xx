@@ -7,6 +7,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "extract.h"
+#include "fs_sync.h"
 #include "sevenzip.h"
 #include "unrar.h"
 #include <archive.h>
@@ -177,7 +178,7 @@ static int open_parent(int stage, char *path, char **leaf) {
     for (char *slash; fd >= 0 && (slash = strchr(part, '/')); part = slash + 1) {
         *slash = 0;
         int next = -1;
-        if ((!mkdirat(fd, part, 0755) || errno == EEXIST) && !fsync(fd))
+        if ((!mkdirat(fd, part, 0755) || errno == EEXIST) && !orbit_sync_dir_failed(fd, NULL))
             next = openat(fd, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
         *slash = '/';
         close(fd);
@@ -269,9 +270,14 @@ static int publish(Extraction *x, int stage, const char *staging, const char *to
         snprintf(error, cap, "Could not move the extracted files into place.");
         return -1;
     }
-    if (fsync(x->dir)) {
-        snprintf(error, cap, "Extracted files are in place, but their directory could not be saved. The archive was kept.");
-        return -1;
+    int sync_err = 0;
+    if (orbit_sync_dir_failed(x->dir, &sync_err)) {
+        /* Files are already published at `name`; keep them and report unconfirmed sync
+         * instead of failing (which would leave retries stuck on "already exists"). */
+        fprintf(stderr, "Orbit extract: directory fsync failed after publishing %s (errno=%d: %s)\n",
+                name, sync_err, strerror(sync_err));
+        x->sync_unconfirmed = true;
+        x->sync_errno = sync_err;
     }
     snprintf(x->output, sizeof x->output, "%s", name);
     return 0;
@@ -330,7 +336,7 @@ static int extract_file(Extraction *x, struct archive *a, int stage, char *path,
     }
     /* A trailing sparse region still belongs to the file. */
     if (!rc && size > end && ftruncate(fd, (off_t)size)) rc = -1;
-    if (!rc && fsync(fd)) {
+    if (!rc && orbit_sync_file_failed(fd, NULL)) {
         snprintf(error, cap, "Could not write %s.", path);
         rc = -1;
     }
@@ -338,7 +344,7 @@ static int extract_file(Extraction *x, struct archive *a, int stage, char *path,
         snprintf(error, cap, "Could not write %s.", path);
         rc = -1;
     }
-    if (!rc && fsync(parent)) {
+    if (!rc && orbit_sync_dir_failed(parent, NULL)) {
         snprintf(error, cap, "Could not save the extracted file's directory.");
         rc = -1;
     }
@@ -437,7 +443,8 @@ static int extract_unencrypted(Extraction *x, char *error, size_t cap) {
             char *leaf;
             int parent = open_parent(stage, path, &leaf);
             if (parent < 0 || (mkdirat(parent, leaf, 0755) && errno != EEXIST) ||
-                fstatat(parent, leaf, &st, AT_SYMLINK_NOFOLLOW) || !S_ISDIR(st.st_mode) || fsync(parent)) {
+                fstatat(parent, leaf, &st, AT_SYMLINK_NOFOLLOW) || !S_ISDIR(st.st_mode) ||
+                orbit_sync_dir_failed(parent, NULL)) {
                 snprintf(error, cap, "Could not create %s.", path);
                 rc = -1;
             }
@@ -462,7 +469,7 @@ static int extract_unencrypted(Extraction *x, char *error, size_t cap) {
         rc = -1;
     }
     if (!rc && x->progress) x->progress(x->context, done_bytes);
-    if (!rc && fsync(stage)) {
+    if (!rc && orbit_sync_dir_failed(stage, NULL)) {
         snprintf(error, cap, "Could not save the extraction directory.");
         rc = -1;
     }
@@ -519,9 +526,20 @@ static void *writer_main(void *p) {
             if (!failed && write_all(op.fd, op.data, op.used, op.offset)) problem = errno ? errno : EIO;
         } else {
             /* After a failure nothing is published: just release the descriptors. */
-            if (op.fd >= 0 && ((!failed && fsync(op.fd)) | close(op.fd)) && !failed) problem = errno ? errno : EIO;
-            if (op.parent >= 0 && ((!failed && fsync(op.parent)) | close(op.parent)) && !failed && !problem)
-                problem = errno ? errno : EIO;
+            if (op.fd >= 0) {
+                int ferr = 0;
+                bool file_fail = !failed && orbit_sync_file_failed(op.fd, &ferr);
+                int close_rc = close(op.fd);
+                if (!failed && (file_fail || close_rc))
+                    problem = file_fail ? (ferr ? ferr : EIO) : (errno ? errno : EIO);
+            }
+            if (op.parent >= 0) {
+                int derr = 0;
+                bool dir_fail = !failed && orbit_sync_dir_failed(op.parent, &derr);
+                int close_rc = close(op.parent);
+                if (!failed && !problem && (dir_fail || close_rc))
+                    problem = dir_fail ? (derr ? derr : EIO) : (errno ? errno : EIO);
+            }
         }
         pthread_mutex_lock(&w->lock);
         if (problem && !w->failed) {
@@ -737,7 +755,7 @@ static int extract_password(Extraction *x, const char *password, char *error, si
         rc = -1;
     }
     if (!rc && stopped(x)) rc = 1;
-    if (!rc && fsync(s.stage)) rc = -1;
+    if (!rc && orbit_sync_dir_failed(s.stage, NULL)) rc = -1;
     if (!rc) rc = publish(x, s.stage, staging, s.top, s.several, error, cap);
     if (!rc && x->progress) x->progress(x->context, s.done);
 done:

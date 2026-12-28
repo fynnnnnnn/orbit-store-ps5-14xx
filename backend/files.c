@@ -12,6 +12,7 @@
  * pairing token. */
 #include "files.h"
 #include "extract.h"
+#include "fs_sync.h"
 #include "packages.h"
 #include "history.h"
 #include "game_verify.h"
@@ -901,7 +902,7 @@ int files_delete_download(const Job *job, char *error, size_t cap) {
         if (rc) break;
         rc = remove_tree(dir, json_text(item, "name"), job->device, 0, HISTORY, error, cap);
     }
-    if (dir >= 0) { if (fsync(dir) && !rc) { copy_text(error, cap, "Files were removed, but the drive could not confirm the change."); rc = -1; } close(dir); }
+    if (dir >= 0) { if (orbit_sync_dir_failed(dir, NULL) && !rc) { copy_text(error, cap, "Files were removed, but the drive could not confirm the change."); rc = -1; } close(dir); }
     cJSON_Delete(items); storage_release();
     return rc;
 }
@@ -1502,7 +1503,7 @@ static int rename_entry(const cJSON *input, char *error, size_t cap) {
         code = 409;
     } else if ((!fstatat(e.dir, name, &other, AT_SYMLINK_NOFOLLOW) ? renameat(e.dir, e.leaf, e.dir, name) :
                 S_ISDIR(e.st.st_mode) ? publish_directory(e.dir, e.leaf, e.dir, name) :
-                extract_publish_file(e.dir, e.leaf, e.dir, name)) || fsync(e.dir)) {
+                extract_publish_file(e.dir, e.leaf, e.dir, name)) || orbit_sync_dir_failed(e.dir, NULL)) {
         copy_text(error, cap, "Couldn't rename it. Check the drive and try again.");
         code = 500;
     } else
