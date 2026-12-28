@@ -69,9 +69,11 @@ static void at(char *out, const char *path) {
 }
 static bool available(void) {
 #ifdef ORBIT_TEST
-    return orbit.autoboot;
+    return orbit.autoboot && test_base() != NULL;
 #else
-    return orbit.autoboot && !orbit.desktop;
+    /* The 14.00+ community build distributes the TV app as PPSA99177_1440.zip
+     * on GitHub Releases rather than an upstream tv-app.json / .ffpkg feed. */
+    return false;
 #endif
 }
 static bool interrupted(void) {
@@ -614,6 +616,8 @@ static void *worker(void *unused) {
     return NULL;
 }
 int tvapp_start(void) {
+    if (!available())
+        return 0;
     pthread_attr_t attr;
     if (pthread_attr_init(&attr))
         return -1;
@@ -650,7 +654,8 @@ int tvapp_wait(char *error, size_t cap) {
 cJSON *tvapp_status(void) {
     char current[40] = {0};
     Installation selected = {0};
-    Installed state = available() ? installed(&selected, current, sizeof current) : NOT_INSTALLED;
+    bool detect = orbit.autoboot && !orbit.desktop;
+    Installed state = detect ? installed(&selected, current, sizeof current) : NOT_INSTALLED;
     cJSON *o = cJSON_CreateObject();
     pthread_mutex_lock(&tv.mutex);
     cJSON_AddBoolToObject(o, "available", available() && tv.started);
@@ -694,7 +699,8 @@ int tvapp_action(const cJSON *input, char *error, size_t cap) {
         copy_text(error, cap, "Automatic mode is only valid for TV app checks.");
     } else if (!available() || !tv.started) {
         code = 409;
-        copy_text(error, cap, "The TV app is installed from Orbit running on your PS5.");
+        copy_text(error, cap,
+                  "Automatic TV app updates are not available for the 14.00+ build. Download PPSA99177_1440.zip from GitHub Releases.");
     } else if (automatic && !tv.stop &&
                (tv.busy || tv.automatic_check_after > now || tv.retry_at > now ||
                 tv.check_after > now)) {

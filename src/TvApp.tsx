@@ -245,7 +245,7 @@ export function TvApp() {
       {status && !status.available && (
         <p className="notice">
           {t(
-            "Install it from Orbit running on your PS5, or download it below.",
+            "The 14.00+ TV app is installed manually from GitHub Releases (PPSA99177_1440.zip). Automatic in-app TV updates are disabled for this build.",
           )}
         </p>
       )}
@@ -261,9 +261,9 @@ export function TvApp() {
         {(!status?.available || status.installed === "none") && ". "}
         {(!status?.available || status.installed === "none") &&
           rich(
-            "To install it yourself, copy {file} to {folder} on your PS5 with FTP or a file manager.",
+            "To install or update it, extract {file} into {folder} on your PS5 with FTP or a file manager.",
             {
-              file: <b>PPSA99177.ffpkg</b>,
+              file: <b>PPSA99177_1440.zip</b>,
               folder: <b>/data/homebrew/</b>,
             },
           )}

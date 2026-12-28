@@ -2149,5 +2149,8 @@
   "Could not flush the partial file to storage.": "Die Teildatei konnte nicht dauerhaft auf dem Laufwerk gespeichert werden.",
   "Pair this device": "Dieses Gerät koppeln",
   "Pair this device to load verified release details and download homebrew apps.": "Kopple dieses Gerät, um geprüfte Release-Details zu laden und Homebrew-Apps herunterzuladen.",
-  "Please wait a moment before refreshing Homebrew again.": "Bitte warte einen Moment, bevor du Homebrew erneut aktualisierst."
+  "Please wait a moment before refreshing Homebrew again.": "Bitte warte einen Moment, bevor du Homebrew erneut aktualisierst.",
+  "Automatic TV app updates are not available for the 14.00+ build. Download PPSA99177_1440.zip from GitHub Releases.": "Automatische TV-App-Updates sind für den 14.00+-Build nicht verfügbar. Lade PPSA99177_1440.zip aus den GitHub-Releases herunter.",
+  "The 14.00+ TV app is installed manually from GitHub Releases (PPSA99177_1440.zip). Automatic in-app TV updates are disabled for this build.": "Die 14.00+-TV-App wird manuell über GitHub-Releases (PPSA99177_1440.zip) installiert. Automatische TV-App-Updates in der App sind für diesen Build deaktiviert.",
+  "To install or update it, extract {file} into {folder} on your PS5 with FTP or a file manager.": "Zum Installieren oder Aktualisieren entpacke {file} per FTP oder Dateimanager nach {folder} auf deiner PS5."
 }
