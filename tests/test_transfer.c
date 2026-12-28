@@ -50,10 +50,15 @@ int inspect_archive(Extraction *x, int64_t *size, char format[12], char *error, 
     copy_text(format, 12, "PKG");
     return 0;
 }
+static bool g_extract_sync_unconfirmed = false;
 int extract_archive(Extraction *x, char *error, size_t cap) {
     (void)error; (void)cap;
     g_extract_calls++;
     copy_text(x->output, sizeof x->output, "extracted_app");
+    if (g_extract_sync_unconfirmed) {
+        x->sync_unconfirmed = true;
+        x->sync_errno = EIO;
+    }
     /* Create a dummy published artifact file in the storage directory. */
     return test_write_file(g_storage_dir, "extracted_app", "ok", 2);
 }
@@ -358,6 +363,38 @@ static void test_usb_disconnect_and_fsync(void) {
     CHECK(!strcmp(j.verification, "unconfirmed"));
     CHECK(g_sync_warnings == 1);
     CHECK(test_file_exists(g_storage_dir, "extracted_app"));
+
+    /* Case 6: extract_archive reports post-publish directory sync failure -> kept + unconfirmed! */
+    test_fault_reset();
+    g_sync_warnings = 0;
+    g_extract_calls = 0;
+    g_extract_sync_unconfirmed = true;
+    CHECK(test_write_file(g_storage_dir, "usb6.zip.part", payload, sizeof payload) == 0);
+    init_job(&j, "j-ext-pub-eio", "usb6.zip", "zip", payload, sizeof payload);
+    j.archive_ready = true;
+
+    run_job(&j);
+    g_extract_sync_unconfirmed = false;
+    CHECK(g_extract_calls == 1);
+    CHECK(!strcmp(j.status, "complete"));
+    CHECK(!strcmp(j.verification, "unconfirmed"));
+    CHECK(g_sync_warnings == 1 && g_last_sync_errno == EIO);
+    CHECK(test_file_exists(g_storage_dir, "extracted_app"));
+
+    /* Case 7: Shared fs_sync.h helper classifies exFAT directory errors vs file errors properly. */
+    int dfd = test_open_dir(g_storage_dir);
+    CHECK(dfd >= 0);
+    int sync_err = 0;
+    test_fault_reset();
+    test_fault_fsync(true, false, EINVAL, 1);
+    CHECK(orbit_sync_fd(dfd, true, &sync_err) == ORBIT_SYNC_UNSUPPORTED);
+    test_fault_fsync(true, false, EOPNOTSUPP, 1);
+    CHECK(!orbit_sync_dir_failed(dfd, &sync_err));
+    test_fault_fsync(true, false, EIO, 1);
+    CHECK(orbit_sync_dir_failed(dfd, &sync_err) && sync_err == EIO);
+    test_fault_fsync(false, false, EINVAL, 1);
+    CHECK(orbit_sync_file_failed(dfd, &sync_err) && sync_err == EINVAL); /* Never ignored for regular files! */
+    test_close_dir(dfd);
 
     test_rmdir_tree(g_storage_dir);
     puts("[PASS] transfer: USB disconnect, exFAT unsupported dir fsync, EINTR retry and unconfirmed status");

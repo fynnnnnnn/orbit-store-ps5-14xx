@@ -239,29 +239,63 @@ static void test_repeated_detail_loads(void) {
     char err[256] = "";
     int code = 0;
 
-    for (int i = 0; i < 20; i++) {
-        cJSON *d = wait_detail("app-000", i % 3 == 0, &code, err, sizeof err);
+    /* Initial fetch succeeds; cached hits work repeatedly. */
+    for (int i = 0; i < 10; i++) {
+        cJSON *d = wait_detail("app-000", false, &code, err, sizeof err);
         CHECK(d != NULL && code == 200);
         CHECK(!strcmp(json_text(d, "titleId"), "PPSA10000"));
         cJSON_Delete(d);
     }
 
-    /* Failed forced reload must clear stale ready metadata. */
+    /* Immediate force refresh within cooldown MUST be rate-limited (429). */
+    cJSON *limited = homebrew_detail("app-000", true, &code, err, sizeof err);
+    CHECK(limited == NULL && code == 429);
+    CHECK(!strcmp(err, "Please wait a moment before refreshing Homebrew again."));
+
+    /* Once cooldown elapses, forced reload works cleanly across many rounds. */
+    for (int i = 0; i < 8; i++) {
+        pthread_mutex_lock(&hb.mutex);
+        DetailSlot *s = find_detail_locked("app-000");
+        CHECK(s != NULL);
+        s->fetched_at = time(NULL) - HOMEBREW_DETAIL_FORCE_COOLDOWN - 2;
+        pthread_mutex_unlock(&hb.mutex);
+        cJSON *d = wait_detail("app-000", true, &code, err, sizeof err);
+        CHECK(d != NULL && code == 200);
+        cJSON_Delete(d);
+    }
+
+    /* Failed forced reload must clear stale ready metadata and enforce force cooldown. */
+    pthread_mutex_lock(&hb.mutex);
+    DetailSlot *slot = find_detail_locked("app-000");
+    CHECK(slot != NULL);
+    slot->fetched_at = time(NULL) - HOMEBREW_DETAIL_FORCE_COOLDOWN - 2;
+    pthread_mutex_unlock(&hb.mutex);
+
     pthread_mutex_lock(&g_mock_lock);
     g_fail_detail_count = 1;
     pthread_mutex_unlock(&g_mock_lock);
     cJSON *failed = wait_detail("app-000", true, &code, err, sizeof err);
     CHECK(failed == NULL && code == 502);
 
+    /* Immediate force refresh after failure is ALSO rate-limited (429). */
+    limited = homebrew_detail("app-000", true, &code, err, sizeof err);
+    CHECK(limited == NULL && code == 429);
+
     char job_id[32] = "";
     CHECK(homebrew_download("app-000", "internal", err, sizeof err, job_id, sizeof job_id) == 409);
 
-    /* Subsequent forced reload recovers cleanly. */
+    /* After failure cooldown elapses, forced reload recovers cleanly. */
+    pthread_mutex_lock(&hb.mutex);
+    slot = find_detail_locked("app-000");
+    CHECK(slot != NULL);
+    slot->failed_at = time(NULL) - HOMEBREW_DETAIL_FORCE_COOLDOWN - 2;
+    pthread_mutex_unlock(&hb.mutex);
+
     cJSON *ok = wait_detail("app-000", true, &code, err, sizeof err);
     CHECK(ok != NULL && code == 200);
     cJSON_Delete(ok);
 
-    puts("[PASS] homebrew: repeated detail loads and failure recovery clean under ASan/UBSan");
+    puts("[PASS] homebrew: repeated detail loads, force cooldown (429) and failure recovery clean");
 }
 
 static void test_100_detail_switches(void) {
@@ -304,6 +338,10 @@ static void test_cache_invalidation_and_ttl(void) {
     int code = 0;
 
     /* Load detail and confirm download succeeds while fresh. */
+    pthread_mutex_lock(&hb.mutex);
+    DetailSlot *pre = find_detail_locked("app-000");
+    if (pre) { pre->fetched_at = 0; pre->failed_at = 0; }
+    pthread_mutex_unlock(&hb.mutex);
     cJSON *d = wait_detail("app-000", true, &code, err, sizeof err);
     CHECK(d != NULL && code == 200);
     cJSON_Delete(d);
