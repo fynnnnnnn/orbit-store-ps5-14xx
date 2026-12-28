@@ -147,28 +147,33 @@ static bool ends_with_nocase(const char *s, const char *suffix) {
     return a > b && !strcasecmp(s + a - b, suffix);
 }
 
+static size_t utf8_trim_incomplete(const char *out, size_t len) {
+    if (!len)
+        return 0;
+    size_t tail = len;
+    while (tail && ((unsigned char)out[tail - 1] & 0xc0) == 0x80)
+        tail--;
+    if (!tail)
+        return 0;
+    unsigned char lead = (unsigned char)out[tail - 1];
+    if (lead < 0xc0)
+        return len;
+    size_t need = (lead & 0xe0) == 0xc0 ? 2 : (lead & 0xf0) == 0xe0 ? 3 : 4;
+    return len - (tail - 1) < need ? tail - 1 : len;
+}
+
 static void clean_text_copy(char *out, size_t cap, const char *s) {
     if (!cap) return;
     if (!s) { out[0] = 0; return; }
     size_t j = 0;
-    const unsigned char *p = (const unsigned char *)s;
-    for (; *p && j + 1 < cap; p++) {
+    for (const unsigned char *p = (const unsigned char *)s; *p && j + 1 < cap; p++) {
         if (*p < 32 || *p == 127) {
             if (*p == '\n' || *p == '\t') out[j++] = ' ';
             continue;
         }
         out[j++] = (char)*p;
     }
-    /* If truncated mid-UTF-8 sequence, drop the trailing incomplete bytes. */
-    if (*p && j) {
-        size_t tail = j;
-        while (tail && ((unsigned char)out[tail - 1] & 0xc0) == 0x80) tail--;
-        if (tail && (unsigned char)out[tail - 1] >= 0xc0) {
-            unsigned char lead = (unsigned char)out[tail - 1];
-            size_t need = (lead & 0xe0) == 0xc0 ? 2 : (lead & 0xf0) == 0xe0 ? 3 : 4;
-            if (j - (tail - 1) < need) j = tail - 1;
-        }
-    }
+    j = utf8_trim_incomplete(out, j);
     out[j] = 0;
 }
 
@@ -181,6 +186,7 @@ static void clean_multiline_copy(char *out, size_t cap, const char *s) {
         if ((*p < 32 && *p != '\n' && *p != '\t') || *p == 127) continue;
         out[j++] = (char)*p;
     }
+    j = utf8_trim_incomplete(out, j);
     out[j] = 0;
 }
 
