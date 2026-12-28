@@ -578,9 +578,19 @@ static void fetch_index_worker(CURL *curl) {
         hb.cached = true;
         hb.updated_at = now;
         hb.error[0] = 0;
-        /* Invalidate cached details so updated versions reload on next open. */
-        for (size_t i = 0; i < HOMEBREW_DETAIL_CACHE; i++)
-            if (!hb.details[i].loading) hb.details[i].fetched_at = 0;
+        /* Invalidate cached details and download metadata so stale artifacts cannot be queued. */
+        for (size_t i = 0; i < HOMEBREW_DETAIL_CACHE; i++) {
+            DetailSlot *slot = &hb.details[i];
+            if (!slot->loading) {
+                slot->fetched_at = 0;
+                slot->failed_at = 0;
+                slot->ready = false;
+                slot->artifact_url[0] = '\0';
+                slot->sha256[0] = '\0';
+                slot->size = 0;
+                slot->error[0] = '\0';
+            }
+        }
     } else {
         copy_text(hb.error, sizeof hb.error, error);
     }
@@ -733,6 +743,11 @@ fail:
     DetailSlot *failed_slot = find_detail_locked(id);
     if (failed_slot) {
         failed_slot->loading = false;
+        failed_slot->ready = false;
+        failed_slot->fetched_at = 0;
+        failed_slot->artifact_url[0] = '\0';
+        failed_slot->sha256[0] = '\0';
+        failed_slot->size = 0;
         failed_slot->failed_at = time(NULL);
         copy_text(failed_slot->error, sizeof failed_slot->error, error);
     }
@@ -868,7 +883,8 @@ cJSON *homebrew_detail(const char *id, bool force, int *code, char *error, size_
     pthread_mutex_lock(&hb.mutex);
     DetailSlot *slot = find_detail_locked(id);
     if (slot && slot->ready && slot->json && !force &&
-        slot->fetched_at > 0 && now - slot->fetched_at < HOMEBREW_DETAIL_TTL) {
+        slot->fetched_at > 0 && now >= slot->fetched_at &&
+        now - slot->fetched_at < HOMEBREW_DETAIL_TTL) {
         slot->used_at = now;
         cJSON *copy = cJSON_Duplicate(slot->json, true);
         pthread_mutex_unlock(&hb.mutex);
@@ -930,9 +946,16 @@ int homebrew_download(const char *id, const char *storage_id, char *error, size_
         return 400;
     }
     Release r = {0};
+    time_t now = time(NULL);
     pthread_mutex_lock(&hb.mutex);
     DetailSlot *slot = find_detail_locked(id);
-    bool ready = slot && slot->ready && slot->artifact_url[0];
+    bool ready = slot &&
+                 slot->ready &&
+                 !slot->loading &&
+                 slot->artifact_url[0] &&
+                 slot->fetched_at > 0 &&
+                 now >= slot->fetched_at &&
+                 now - slot->fetched_at < HOMEBREW_DETAIL_TTL;
     if (ready) {
         make_release_id(slot->id, slot->artifact_url, r.id);
         copy_text(r.title, sizeof r.title, slot->name);
@@ -956,7 +979,7 @@ int homebrew_download(const char *id, const char *storage_id, char *error, size_
         } else if (!strcmp(slot->format, "pkg")) {
             copy_text(r.format, sizeof r.format, "PKG");
         }
-        slot->used_at = time(NULL);
+        slot->used_at = now;
     }
     pthread_mutex_unlock(&hb.mutex);
     if (!ready) {

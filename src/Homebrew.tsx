@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { api } from "./api";
+import { ApiError, api } from "./api";
 import { Icon } from "./components";
 import { Glyph } from "./interfaces/Glyph";
 import { Select } from "./Select";
@@ -92,6 +92,7 @@ export function useHomebrew(active: boolean): HomebrewModel {
 
   const refresh = useCallback(async () => {
     setError("");
+    detailPrefetch.clear();
     try {
       const next = await api<HomebrewListResponse>("/homebrew", { action: "refresh" });
       setData(next);
@@ -251,7 +252,16 @@ function HomebrewDetailView({
       setQueuedJobId(res.id);
       await onQueued();
     } catch (e) {
-      setQueueError((e as Error).message);
+      if (
+        e instanceof ApiError &&
+        e.status === 409 &&
+        e.message === t("Open the homebrew app details first so its verified release loads.")
+      ) {
+        detailPrefetch.delete(app.id);
+        setAttempt((n) => n + 1);
+      } else {
+        setQueueError((e as Error).message);
+      }
     } finally {
       setQueueBusy(false);
     }
