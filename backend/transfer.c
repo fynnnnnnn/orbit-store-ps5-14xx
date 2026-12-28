@@ -1246,7 +1246,7 @@ static void run_job(Job *j) {
     CURLcode rc = CURLE_OK;
     CURL *c = NULL;
     struct curl_slist *conditions = NULL;
-    bool done = false, debrid_waiting = false;
+    bool done = false, debrid_waiting = false, sha256_verified = false;
     int unpacked = -1; /* extract_job(): 3 when there was no room to unpack */
     if (controlled(&t)) goto finish;
     pthread_mutex_lock(&orbit.mutex);
@@ -1260,13 +1260,39 @@ static void run_job(Job *j) {
     }
     struct stat st;
     if (j->archive_ready) {
-        /* Downloaded and verified earlier; only the extraction is repeated. */
+        /* Downloaded and verified earlier; re-verify size and SHA-256 before retrying extraction. */
         int archive = openat(dir, partial, O_RDONLY | O_NOFOLLOW);
         bool intact = archive >= 0 && !fstat(archive, &st) && S_ISREG(st.st_mode) && st.st_size == r->size;
-        if (archive >= 0) close(archive);
         if (!intact) {
+            if (archive >= 0) close(archive);
             copy_text(t.error, sizeof t.error,
                       "The downloaded archive is missing or changed. Delete it and download again.");
+            goto finish;
+        }
+        if (r->sha256[0]) {
+            pthread_mutex_lock(&orbit.mutex);
+            copy_text(j->status, sizeof j->status, "verifying");
+            j->speed = 0;
+            j->verification[0] = 0;
+            state_save_locked();
+            pthread_mutex_unlock(&orbit.mutex);
+            t.fd = archive;
+            bool verified = checksum(&t);
+            close(t.fd);
+            t.fd = -1;
+            if (controlled(&t))
+                goto finish;
+            if (!verified) {
+                copy_text(t.error, sizeof t.error,
+                          "Checksum verification failed. Partial file preserved.");
+                goto finish;
+            }
+            sha256_verified = true;
+        } else {
+            close(archive);
+        }
+        if (!storage_matches(j)) {
+            copy_text(t.error, sizeof t.error, "Destination disconnected before finalization.");
             goto finish;
         }
         unpacked = extract_job(j, dir, partial, note, sizeof note, t.error, sizeof t.error);
@@ -1512,14 +1538,18 @@ static void run_job(Job *j) {
     pthread_mutex_lock(&orbit.mutex);
     copy_text(j->status, sizeof j->status, "verifying");
     j->speed = 0;
+    j->verification[0] = 0;
     state_save_locked();
     pthread_mutex_unlock(&orbit.mutex);
     if (!checksum(&t)) {
-        copy_text(t.error, sizeof t.error, "Checksum verification failed. Partial file preserved.");
+        if (!controlled(&t))
+            copy_text(t.error, sizeof t.error, "Checksum verification failed. Partial file preserved.");
         goto finish;
     }
     if (controlled(&t))
         goto finish;
+    if (r->sha256[0])
+        sha256_verified = true;
     if (!storage_matches(j)) {
         copy_text(t.error, sizeof t.error, "Destination disconnected before finalization.");
         goto finish;
@@ -1603,7 +1633,8 @@ finish:
     }
     if (done) {
         copy_text(j->status, sizeof j->status, "complete");
-        copy_text(j->verification, sizeof j->verification, r->sha256[0] ? "sha256" : "size");
+        copy_text(j->verification, sizeof j->verification,
+                  r->sha256[0] ? (sha256_verified ? "sha256" : "") : "size");
         copy_text(j->error, sizeof j->error, note);
     } else if (j->cancel) {
         copy_text(j->status, sizeof j->status, "cancelled");
