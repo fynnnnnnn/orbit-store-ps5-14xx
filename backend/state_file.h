@@ -2,6 +2,8 @@
 #define ORBIT_STATE_FILE_H
 #include <stddef.h>
 #include <stdint.h>
+/* Shared size ceiling for both saving and loading state.json (and its backup). */
+#define ORBIT_STATE_MAX_BYTES (8u * 1024u * 1024u)
 /* Replaces <directory>/state.json with data: a temporary file, fsync, rename
  * and a directory fsync, so a crash leaves the old or the new file whole.
  * Writes run one at a time and in snapshot order: generation numbers

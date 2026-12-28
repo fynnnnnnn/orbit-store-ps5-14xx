@@ -30,6 +30,14 @@ static void slow_storage(void) {
 #endif
 
 int state_file_write(int directory, uint64_t generation, const char *data, size_t length) {
+    if (!data || !length || length > ORBIT_STATE_MAX_BYTES) {
+        errno = EFBIG;
+        return -1;
+    }
+    if (length < 2 || data[0] != '{' || data[length - 1] != '}') {
+        errno = EINVAL;
+        return -1;
+    }
     int rc = -1;
     pthread_mutex_lock(&save_lock);
     if (generation <= durable) {

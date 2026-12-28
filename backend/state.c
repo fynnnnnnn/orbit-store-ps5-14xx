@@ -348,9 +348,10 @@ static int backup_legacy_state(const char *data, size_t length) {
 int state_load(void) {
     int fd = openat(orbit.state_fd, "state.json", O_RDONLY | O_NOFOLLOW);
     if (fd < 0)
-        return 0;
+        return errno == ENOENT ? 0 : -1;
     struct stat st;
-    if (fstat(fd, &st) || st.st_size < 1 || st.st_size > 1024 * 1024) {
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size < 2 ||
+        (uint64_t)st.st_size > ORBIT_STATE_MAX_BYTES) {
         close(fd);
         return -1;
     }
@@ -363,12 +364,21 @@ int state_load(void) {
     size_t p = 0;
     while (p < n) {
         ssize_t got = read(fd, s + p, n - p);
+        if (got < 0 && errno == EINTR)
+            continue;
         if (got <= 0)
             break;
         p += (size_t)got;
     }
     close(fd);
-    cJSON *o = p == n ? cJSON_Parse(s) : NULL;
+    const char *end = NULL;
+    cJSON *o = p == n ? cJSON_ParseWithLengthOpts(s, n + 1, &end, true) : NULL;
+    while (end && (*end == ' ' || *end == '\n' || *end == '\r' || *end == '\t')) end++;
+    if (!cJSON_IsObject(o) || end != s + n) {
+        free(s);
+        cJSON_Delete(o);
+        return -1;
+    }
     const cJSON *schema_value = cJSON_GetObjectItemCaseSensitive(o, "schema");
     if (!cJSON_IsNumber(schema_value) ||
         (schema_value->valuedouble != 1 && schema_value->valuedouble != 2 && schema_value->valuedouble != 3 &&
