@@ -43,7 +43,7 @@ $tvZip = (Resolve-Path (Join-Path $tvZip 'orbit\PPSA99177_1440.zip')).Path
 python tools\release_meta.py catalog $ver $tvZip
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
-# 4. Stage, privacy-check, commit and push
+# 4. Stage, privacy-check, and commit locally (do not push main yet so payloads.json stays intact)
 git add -A
 python tools\check.py
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -52,10 +52,17 @@ if ($LASTEXITCODE -ne 0) {
     git commit -m $Message
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
 }
-git push
-if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
-# 5. Publish GitHub Release
+# 5. Push tag and publish GitHub Release assets BEFORE pushing main
+#    so payloads.json never points to a missing release if gh release create fails.
+git tag $tag HEAD
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+git push origin "refs/tags/$tag"
+if ($LASTEXITCODE) {
+    git tag -d $tag | Out-Null
+    exit $LASTEXITCODE
+}
+
 $elfPath = Join-Path $Root 'orbit_store.elf'
 $sumsPath = Join-Path $Root 'build\SHA256SUMS'
 if ($NotesFile -and (Test-Path $NotesFile)) {
@@ -63,4 +70,13 @@ if ($NotesFile -and (Test-Path $NotesFile)) {
 } else {
     gh release create $tag -R $repo --title "Orbit Store 14.00+ $tag" --notes $Message $elfPath $tvZip $sumsPath
 }
+if ($LASTEXITCODE) {
+    Write-Warning "GitHub Release creation failed; removing tag $tag so main/payloads.json remains untouched."
+    git push origin ":refs/tags/$tag"
+    git tag -d $tag | Out-Null
+    exit 1
+}
+
+# 6. Only now publish main (making updated payloads.json live)
+git push origin HEAD:main
 exit $LASTEXITCODE
