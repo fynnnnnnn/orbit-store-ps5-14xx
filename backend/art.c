@@ -392,14 +392,16 @@ static int request_art(char urls[2][2300], size_t count, bool browser, unsigned 
     } else if (!art.started || art.queued == ART_QUEUE) {
         code = 503;
     } else {
-        /* A free slot, else the least recently used finished one. */
-        for (size_t i = 0; i < ART_ENTRIES && !e; i++)
-            if (art.entries[i].state == ART_EMPTY)
-                e = &art.entries[i];
-        for (size_t i = 0; i < ART_ENTRIES && (!e || e->state != ART_EMPTY); i++) {
-            ArtEntry *c = &art.entries[i];
-            if (c->state != ART_PENDING && (!e || c->used < e->used))
-                e = c;
+        /* Reuse an expired FAILED slot in place; otherwise pick an empty or LRU finished slot. */
+        if (!e) {
+            for (size_t i = 0; i < ART_ENTRIES && !e; i++)
+                if (art.entries[i].state == ART_EMPTY)
+                    e = &art.entries[i];
+            for (size_t i = 0; i < ART_ENTRIES && (!e || e->state != ART_EMPTY); i++) {
+                ArtEntry *c = &art.entries[i];
+                if (c->state != ART_PENDING && (!e || c->used < e->used))
+                    e = c;
+            }
         }
         if (!e) {
             code = 503;
