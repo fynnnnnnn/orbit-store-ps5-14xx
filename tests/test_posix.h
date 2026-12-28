@@ -5,6 +5,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -21,7 +22,6 @@
 
 #ifdef _WIN32
 #include <direct.h>
-#include <dirent.h>
 #include <io.h>
 #include <windows.h>
 

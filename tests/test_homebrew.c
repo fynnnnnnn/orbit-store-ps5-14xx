@@ -200,8 +200,8 @@ static void test_sha256_validation(void) {
     pthread_mutex_lock(&g_mock_lock);
     copy_text(g_override_sha, sizeof g_override_sha,
               "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde");
-    pthread_mutex_unlock(&g_mock_lock);
     CHECK(strlen(g_override_sha) == 63);
+    pthread_mutex_unlock(&g_mock_lock);
     cJSON *res = wait_detail("app-601", true, &code, err, sizeof err);
     CHECK(res == NULL && code == 502);
     CHECK(!strcmp(err, "Invalid homebrew SHA-256 checksum."));
@@ -210,8 +210,8 @@ static void test_sha256_validation(void) {
     pthread_mutex_lock(&g_mock_lock);
     copy_text(g_override_sha, sizeof g_override_sha,
               "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0");
-    pthread_mutex_unlock(&g_mock_lock);
     CHECK(strlen(g_override_sha) == 65);
+    pthread_mutex_unlock(&g_mock_lock);
     res = wait_detail("app-602", true, &code, err, sizeof err);
     CHECK(res == NULL && code == 502);
     CHECK(!strcmp(err, "Invalid homebrew SHA-256 checksum."));
@@ -220,8 +220,8 @@ static void test_sha256_validation(void) {
     pthread_mutex_lock(&g_mock_lock);
     copy_text(g_override_sha, sizeof g_override_sha,
               "AABBCCDDEEFF00112233445566778899aabbccddeeff00112233445566778899");
-    pthread_mutex_unlock(&g_mock_lock);
     CHECK(strlen(g_override_sha) == 64);
+    pthread_mutex_unlock(&g_mock_lock);
     res = wait_detail("app-603", true, &code, err, sizeof err);
     CHECK(res != NULL && code == 200);
     CHECK(!strcmp(json_text(res, "sha256"),
