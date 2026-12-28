@@ -26,6 +26,14 @@ def stamp(ver):
     if n != 1:
         sys.exit("ERROR: version field not found in package.json")
     pj.write_text(new_p, encoding="utf-8", newline="\n")
+
+    pl = ROOT / "package-lock.json"
+    if pl.exists():
+        lock = json.loads(pl.read_text(encoding="utf-8"))
+        lock["version"] = ver
+        if isinstance(lock.get("packages"), dict) and isinstance(lock["packages"].get(""), dict):
+            lock["packages"][""]["version"] = ver
+        pl.write_text(json.dumps(lock, indent=2) + "\n", encoding="utf-8", newline="\n")
     print(f"[meta] stamped version {ver}")
 
 
