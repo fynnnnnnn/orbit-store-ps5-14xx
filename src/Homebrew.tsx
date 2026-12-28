@@ -189,10 +189,14 @@ function HomebrewDetailView({
     let live = true;
     let timer = 0;
     setDetail(null);
-    setLoading(true);
     setError("");
     setQueueError("");
     setQueuedJobId("");
+    if (!isPaired) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
 
     const poll = async (force: boolean) => {
       try {
@@ -219,7 +223,7 @@ function HomebrewDetailView({
       live = false;
       window.clearTimeout(timer);
     };
-  }, [app.id, attempt]);
+  }, [app.id, attempt, isPaired]);
 
   const activeJob = useMemo(
     () =>
@@ -317,13 +321,26 @@ function HomebrewDetailView({
         </div>
       </div>
 
-      {loading && (
+      {!isPaired && (
+        <div className="hb-status-card">
+          <p>{t("Pair this device to load verified release details and download homebrew apps.")}</p>
+          <button
+            type="button"
+            className="primary"
+            onClick={paired(() => setAttempt((n) => n + 1))}
+          >
+            {t("Pair this device")}
+          </button>
+        </div>
+      )}
+
+      {isPaired && loading && (
         <div className="hb-status-card" role="status" aria-live="polite">
           <p>{t("Loading verified release details from prosperostore.net…")}</p>
         </div>
       )}
 
-      {!loading && error && (
+      {isPaired && !loading && error && (
         <div className="hb-status-card hb-status-error" role="alert">
           <p>{error}</p>
           <button type="button" onClick={() => setAttempt((n) => n + 1)}>
@@ -509,14 +526,14 @@ export function Homebrew({
 
   const schedulePrefetch = useCallback((appId: string) => {
     window.clearTimeout(prefetchTimer.current);
-    if (detailPrefetch.has(appId)) return;
+    if (!isPaired || detailPrefetch.has(appId)) return;
     prefetchTimer.current = window.setTimeout(() => {
       detailPrefetch.add(appId);
       void api(`/homebrew/apps/${encodeURIComponent(appId)}`).catch(() => {
         detailPrefetch.delete(appId);
       });
     }, 250);
-  }, []);
+  }, [isPaired]);
 
   const installedIds = useMemo(
     () => new Set(libraryGames.map((g) => g.titleId)),

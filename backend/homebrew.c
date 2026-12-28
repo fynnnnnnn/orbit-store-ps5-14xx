@@ -27,6 +27,7 @@
 #define HOMEBREW_DETAIL_TTL (30 * 60)
 #define HOMEBREW_REFRESH_COOLDOWN 15
 #define HOMEBREW_DETAIL_RETRY 15
+#define HOMEBREW_DETAIL_FORCE_COOLDOWN 15
 #define HOMEBREW_DETAIL_CACHE 32
 #define HOMEBREW_CACHE_FILE "homebrew-index.json"
 #define HOMEBREW_CACHE_TMP "homebrew-index.tmp"
@@ -911,6 +912,16 @@ cJSON *homebrew_detail(const char *id, bool force, int *code, char *error, size_
         cJSON_AddBoolToObject(pending, "loading", true);
         cJSON_AddStringToObject(pending, "id", id);
         return pending;
+    }
+    if (force && slot &&
+        ((slot->fetched_at > 0 && now >= slot->fetched_at &&
+          now - slot->fetched_at < HOMEBREW_DETAIL_FORCE_COOLDOWN) ||
+         (slot->failed_at > 0 && now >= slot->failed_at &&
+          now - slot->failed_at < HOMEBREW_DETAIL_FORCE_COOLDOWN))) {
+        copy_text(error, cap, "Please wait a moment before refreshing Homebrew again.");
+        pthread_mutex_unlock(&hb.mutex);
+        *code = 429;
+        return NULL;
     }
     if (!force && slot && slot->failed_at > 0 && now - slot->failed_at < HOMEBREW_DETAIL_RETRY) {
         copy_text(error, cap, slot->error[0] ? slot->error : "Could not load homebrew details.");

@@ -613,6 +613,8 @@ static enum MHD_Result route(struct MHD_Connection *c, const char *url, const ch
     if (get && !strcmp(url, "/api/v1/homebrew"))
         return json_response(c, 200, homebrew_list_json(true));
     if (get && !strncmp(url, "/api/v1/homebrew/apps/", 22)) {
+        if (!authorized(c))
+            return error(c, 401, "Pair this device first.");
         char e[256] = {0};
         int code = 200;
         const char *refresh = MHD_lookup_connection_value(c, MHD_GET_ARGUMENT_KIND, "refresh");

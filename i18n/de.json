@@ -2146,5 +2146,8 @@
   "Sync unconfirmed": "Speichersync unbestätigt",
   "Completed, but drive sync could not be confirmed. Check files before disconnecting storage.": "Abgeschlossen, aber die dauerhafte Speicherung konnte nicht bestätigt werden. Prüfe die Dateien, bevor du das Laufwerk trennst.",
   "Could not flush the completed file to storage.": "Die fertige Datei konnte nicht dauerhaft auf dem Laufwerk gespeichert werden.",
-  "Could not flush the partial file to storage.": "Die Teildatei konnte nicht dauerhaft auf dem Laufwerk gespeichert werden."
+  "Could not flush the partial file to storage.": "Die Teildatei konnte nicht dauerhaft auf dem Laufwerk gespeichert werden.",
+  "Pair this device": "Dieses Gerät koppeln",
+  "Pair this device to load verified release details and download homebrew apps.": "Kopple dieses Gerät, um geprüfte Release-Details zu laden und Homebrew-Apps herunterzuladen.",
+  "Please wait a moment before refreshing Homebrew again.": "Bitte warte einen Moment, bevor du Homebrew erneut aktualisierst."
 }
