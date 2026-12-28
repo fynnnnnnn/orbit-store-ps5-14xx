@@ -2142,6 +2142,7 @@
   "This homebrew release does not provide a verified GitHub download.": "Dieses Homebrew-Release bietet keinen geprüften GitHub-Download.",
   "Open the homebrew app details first so its verified release loads.": "Öffne zuerst die Details der Homebrew-App, damit das geprüfte Release geladen wird.",
   "The GitHub release file could not be downloaded. Refresh Homebrew and try again.": "Die GitHub-Release-Datei konnte nicht heruntergeladen werden. Aktualisiere Homebrew und versuche es erneut.",
+  "Invalid homebrew SHA-256 checksum.": "Ungültige SHA-256-Prüfsumme der Homebrew-App.",
   "Sync unconfirmed": "Speichersync unbestätigt",
   "Completed, but drive sync could not be confirmed. Check files before disconnecting storage.": "Abgeschlossen, aber die dauerhafte Speicherung konnte nicht bestätigt werden. Prüfe die Dateien, bevor du das Laufwerk trennst.",
   "Could not flush the completed file to storage.": "Die fertige Datei konnte nicht dauerhaft auf dem Laufwerk gespeichert werden.",

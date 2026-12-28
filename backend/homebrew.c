@@ -620,6 +620,11 @@ static void fetch_detail_worker(CURL *curl, const char *id) {
     const char *raw_fmt = json_text(raw, "format");
     int64_t size = json_int(raw, "size");
     char fmt[12], sha[65];
+    if (!valid_sha256(raw_sha)) {
+        cJSON_Delete(raw);
+        copy_text(error, sizeof error, "Invalid homebrew SHA-256 checksum.");
+        goto fail;
+    }
     lower_copy(sha, sizeof sha, raw_sha);
 
     /* Confirm title ID agrees with the index entry when present. */
