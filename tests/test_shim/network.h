@@ -1,0 +1,4 @@
+#ifndef ORBIT_NETWORK_H
+#define ORBIT_NETWORK_H
+#define ORBIT_HTTP_PORT 34177
+#endif
