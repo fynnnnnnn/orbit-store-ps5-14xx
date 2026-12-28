@@ -17,17 +17,21 @@ if ($ver -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$') {
 $tag = "v$ver"
 $repo = "fynnnnnnn/orbit-store-ps5-14xx"
 
-# 1. Stamp version into backend/orbit.h and package.json
+# 1. Stamp version into backend/orbit.h, package.json and package-lock.json
 python tools\release_meta.py stamp $ver
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
-# 2. Build & verify ELF + repackage TV app ZIP
+# 2. Run mandatory regression tests (ASan + UBSan) and TypeScript typecheck before building/releasing
+python tools\test.py
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+node node_modules\typescript\bin\tsc --noEmit
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+# 3. Build ELF + repackage TV app ZIP, then verify ELF and byte-identical TV app ZIP
 if (-not $SkipBuild) {
     python tools\build.py --ui --pack-tv
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
 }
-python tools\verify.py
-if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 # Locate repackaged TV app ZIP in toolchain
 $tvZip = @(
@@ -39,11 +43,14 @@ $tvZip = @(
 if (-not $tvZip) { throw "PPSA99177_1440.zip not found in toolchain" }
 $tvZip = (Resolve-Path (Join-Path $tvZip 'orbit\PPSA99177_1440.zip')).Path
 
-# 3. Rebuild payloads.json, icons.json, and build/SHA256SUMS
+python tools\verify.py --tv-zip $tvZip
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+# 4. Rebuild payloads.json, icons.json, and build/SHA256SUMS
 python tools\release_meta.py catalog $ver $tvZip
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
-# 4. Stage, privacy-check, and commit locally (do not push main yet so payloads.json stays intact)
+# 5. Stage, privacy-check, and commit locally (do not push main yet so payloads.json stays intact)
 git add -A
 python tools\check.py
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -53,7 +60,7 @@ if ($LASTEXITCODE -ne 0) {
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
 }
 
-# 5. Push tag and publish GitHub Release assets BEFORE pushing main
+# 6. Push tag and publish GitHub Release assets BEFORE pushing main
 #    so payloads.json never points to a missing release if gh release create fails.
 git tag $tag HEAD
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -77,6 +84,6 @@ if ($LASTEXITCODE) {
     exit 1
 }
 
-# 6. Only now publish main (making updated payloads.json live)
+# 7. Only now publish main (making updated payloads.json live)
 git push origin HEAD:main
 exit $LASTEXITCODE
