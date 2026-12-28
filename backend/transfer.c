@@ -1047,6 +1047,32 @@ finish_benchmark:
     return out;
 }
 #endif
+typedef enum {
+    SYNC_OK = 0,
+    SYNC_UNSUPPORTED = 1,
+    SYNC_ERROR = -1,
+} SyncResult;
+
+static SyncResult sync_fd(int fd, bool directory, int *err_out) {
+    if (err_out) *err_out = 0;
+    int rc;
+    do rc = fsync(fd);
+    while (rc != 0 && errno == EINTR);
+    if (rc == 0)
+        return SYNC_OK;
+    int err = errno;
+    if (err_out) *err_out = err;
+    /* External exFAT / non-POSIX drives (such as PS5 USB storage) may reject
+     * directory fsync with EINVAL/EOPNOTSUPP/ENOSYS/EBADF; do not block downloads. */
+    if (directory && (err == EINVAL || err == EOPNOTSUPP || err == ENOSYS || err == EBADF
+#if defined(ENOTSUP) && ENOTSUP != EOPNOTSUPP
+                      || err == ENOTSUP
+#endif
+                      ))
+        return SYNC_UNSUPPORTED;
+    return SYNC_ERROR;
+}
+
 static bool checksum(Transfer *t) {
     if (!t->release->sha256[0])
         return true;
@@ -1142,7 +1168,7 @@ static int unpack_room(Job *j, int dir, uint64_t bytes, char *error, size_t cap)
  * under its own name, as the setting asks. 0 when complete, 1 when paused,
  * 3 when there is no room to unpack it (the archive is kept). */
 static int extract_job(Job *j, int dir, const char *partial, char *note, size_t note_cap,
-                       char *error, size_t cap) {
+                       char *error, size_t cap, bool *sync_unconfirmed) {
     char path[540], folder[160];
     snprintf(path, sizeof path, "%s/homebrew", j->root);
     /* Several top-level entries go into one folder named after the archive. */
@@ -1214,7 +1240,19 @@ static int extract_job(Job *j, int dir, const char *partial, char *note, size_t 
     else if (!kept)
         snprintf(note, note_cap, "Extracted. %s was in use, so the archive was kept as %s.",
                  j->filename, partial);
-    fsync(dir);
+    int sync_err = 0;
+    if (sync_fd(dir, true, &sync_err) == SYNC_ERROR) {
+        fprintf(stderr,
+                "Orbit transfer: directory fsync failed after extraction for job %s (errno=%d: %s)\n",
+                j->id, sync_err, strerror(sync_err));
+        if (sync_unconfirmed) *sync_unconfirmed = true;
+        if (!note[0])
+            copy_text(note, note_cap,
+                      "Completed, but drive sync could not be confirmed. Check files before disconnecting storage.");
+        pthread_mutex_lock(&orbit.mutex);
+        diagnostics_event_locked("sync-warning", j, 0, sync_err);
+        pthread_mutex_unlock(&orbit.mutex);
+    }
     pthread_mutex_lock(&orbit.mutex);
     copy_text(j->output, sizeof j->output, x.output);
     j->extracted_firmware = required;
@@ -1246,7 +1284,7 @@ static void run_job(Job *j) {
     CURLcode rc = CURLE_OK;
     CURL *c = NULL;
     struct curl_slist *conditions = NULL;
-    bool done = false, debrid_waiting = false, sha256_verified = false;
+    bool done = false, debrid_waiting = false, sha256_verified = false, sync_unconfirmed = false;
     int unpacked = -1; /* extract_job(): 3 when there was no room to unpack */
     if (controlled(&t)) goto finish;
     pthread_mutex_lock(&orbit.mutex);
@@ -1295,7 +1333,8 @@ static void run_job(Job *j) {
             copy_text(t.error, sizeof t.error, "Destination disconnected before finalization.");
             goto finish;
         }
-        unpacked = extract_job(j, dir, partial, note, sizeof note, t.error, sizeof t.error);
+        unpacked = extract_job(j, dir, partial, note, sizeof note, t.error, sizeof t.error,
+                               &sync_unconfirmed);
         done = !unpacked;
         goto finish;
     }
@@ -1468,8 +1507,14 @@ static void run_job(Job *j) {
         }
         /* Persist the layout before starting the writer or writing any tail.
          * Single-connection downloads also use a durable cursor, not st_size. */
-        if (fsync(t.fd)) {
-            copy_text(t.error, sizeof t.error, "Could not flush the existing partial file.");
+        int pre_sync_err = 0;
+        if (sync_fd(t.fd, false, &pre_sync_err) == SYNC_ERROR) {
+            fprintf(stderr, "Orbit transfer: pre-range fsync failed for job %s (errno=%d: %s)\n",
+                    j->id, pre_sync_err, strerror(pre_sync_err));
+            copy_text(t.error, sizeof t.error,
+                      pre_sync_err == ENOSPC
+                          ? "Not enough free space to finish this download."
+                          : "Could not flush the existing partial file.");
             goto finish;
         }
         t.live[0] = t.offset;
@@ -1554,10 +1599,37 @@ static void run_job(Job *j) {
         copy_text(t.error, sizeof t.error, "Destination disconnected before finalization.");
         goto finish;
     }
+    /* Ensure file data is flushed to storage before publishing or marking archive ready. */
+    int file_sync_err = 0;
+    if (sync_fd(t.fd, false, &file_sync_err) == SYNC_ERROR) {
+        fprintf(stderr, "Orbit transfer: file fsync failed for job %s (errno=%d: %s)\n",
+                j->id, file_sync_err, strerror(file_sync_err));
+        pthread_mutex_lock(&orbit.mutex);
+        diagnostics_event_locked("sync-error", j, 0, file_sync_err);
+        pthread_mutex_unlock(&orbit.mutex);
+        copy_text(t.error, sizeof t.error,
+                  file_sync_err == ENOSPC
+                      ? "Not enough free space to finish this download."
+                      : "Could not flush the completed file to storage.");
+        goto finish;
+    }
+    int close_rc = close(t.fd);
+    t.fd = -1;
+    if (close_rc != 0) {
+        int close_err = errno;
+        fprintf(stderr, "Orbit transfer: close failed before publish for job %s (errno=%d: %s)\n",
+                j->id, close_err, strerror(close_err));
+        pthread_mutex_lock(&orbit.mutex);
+        diagnostics_event_locked("sync-error", j, 0, close_err);
+        pthread_mutex_unlock(&orbit.mutex);
+        copy_text(t.error, sizeof t.error,
+                  close_err == ENOSPC
+                      ? "Not enough free space to finish this download."
+                      : "Could not flush the completed file to storage.");
+        goto finish;
+    }
     /* Kept packed: the archive is published under its own name like any file. */
     if (r->compression[0] && !j->keep_packed) {
-        close(t.fd);
-        t.fd = -1;
         pthread_mutex_lock(&orbit.mutex);
         j->archive_ready = true;
         int persisted = state_save_locked();
@@ -1566,7 +1638,8 @@ static void run_job(Job *j) {
             copy_text(t.error, sizeof t.error, "Could not persist the verified archive.");
             goto finish;
         }
-        unpacked = extract_job(j, dir, partial, note, sizeof note, t.error, sizeof t.error);
+        unpacked = extract_job(j, dir, partial, note, sizeof note, t.error, sizeof t.error,
+                               &sync_unconfirmed);
         done = !unpacked;
         goto finish;
     }
@@ -1591,7 +1664,17 @@ static void run_job(Job *j) {
         }
     } else
         unlinkat(dir, partial, 0);
-    fsync(dir);
+    int dir_sync_err = 0;
+    if (sync_fd(dir, true, &dir_sync_err) == SYNC_ERROR) {
+        fprintf(stderr, "Orbit transfer: directory fsync failed for job %s (errno=%d: %s)\n",
+                j->id, dir_sync_err, strerror(dir_sync_err));
+        sync_unconfirmed = true;
+        copy_text(note, sizeof note,
+                  "Completed, but drive sync could not be confirmed. Check files before disconnecting storage.");
+        pthread_mutex_lock(&orbit.mutex);
+        diagnostics_event_locked("sync-warning", j, 0, dir_sync_err);
+        pthread_mutex_unlock(&orbit.mutex);
+    }
     done = true;
 finish:
     if (c)
@@ -1605,14 +1688,33 @@ finish:
         t.writer = NULL;
     }
     if (t.fd >= 0) {
-        if (!j->segmented) fsync(t.fd);
+        int close_sync_err = 0;
+        bool synced = true;
+        if (!j->segmented)
+            synced = sync_fd(t.fd, false, &close_sync_err) != SYNC_ERROR;
+        if (!synced) {
+            fprintf(stderr, "Orbit transfer: partial fsync failed for job %s (errno=%d: %s)\n",
+                    j->id, close_sync_err, strerror(close_sync_err));
+            if (done) {
+                sync_unconfirmed = true;
+            } else if (!t.error[0] && !controlled(&t)) {
+                copy_text(t.error, sizeof t.error,
+                          close_sync_err == ENOSPC
+                              ? "Not enough free space to finish this download."
+                              : "Could not flush the partial file to storage.");
+            }
+        }
         struct stat actual;
-        if (!j->segmented && !fstat(t.fd, &actual)) {
+        if (!j->segmented && synced && !fstat(t.fd, &actual)) {
             pthread_mutex_lock(&orbit.mutex);
             j->received = actual.st_size;
             pthread_mutex_unlock(&orbit.mutex);
         }
-        close(t.fd);
+        if (close(t.fd) != 0 && errno != EINTR) {
+            int close_err = errno;
+            fprintf(stderr, "Orbit transfer: close failed for job %s (errno=%d: %s)\n",
+                    j->id, close_err, strerror(close_err));
+        }
     }
     /* Archive.org refuses a login-only file, and one it has taken down, with
      * 401 or 403. Say which and what to do, not an HTTP code. */
@@ -1634,7 +1736,8 @@ finish:
     if (done) {
         copy_text(j->status, sizeof j->status, "complete");
         copy_text(j->verification, sizeof j->verification,
-                  r->sha256[0] ? (sha256_verified ? "sha256" : "") : "size");
+                  sync_unconfirmed ? "unconfirmed"
+                                   : (r->sha256[0] ? (sha256_verified ? "sha256" : "") : "size"));
         copy_text(j->error, sizeof j->error, note);
     } else if (j->cancel) {
         copy_text(j->status, sizeof j->status, "cancelled");

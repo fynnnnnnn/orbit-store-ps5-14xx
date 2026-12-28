@@ -517,7 +517,9 @@ export function Downloads({
                           : j.status === "complete"
                             ? j.verification === "sha256"
                               ? t("SHA-256 verified")
-                              : t("Size verified")
+                              : j.verification === "unconfirmed"
+                                ? t("Sync unconfirmed")
+                                : t("Size verified")
                             : t("{size} remaining", {
                                 size: bytes(Math.max(0, j.total - j.received)),
                               })}
