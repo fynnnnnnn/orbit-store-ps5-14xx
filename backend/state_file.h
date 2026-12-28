@@ -13,4 +13,11 @@
  * Never takes orbit.mutex; callers may hold it, but nothing may take orbit.mutex
  * while inside (lock order: orbit.mutex, then this file's lock). */
 int state_file_write(int directory, uint64_t generation, const char *data, size_t length);
+/* Atomically writes <directory>/state.json.bak without touching generation state. */
+int state_file_sync_backup(int directory, const char *data, size_t length);
+/* Atomically restores <directory>/state.json from validated backup bytes during startup. */
+int state_file_write_recovered(int directory, const char *data, size_t length);
+#ifdef ORBIT_TEST
+void state_file_reset_for_test(void);
+#endif
 #endif

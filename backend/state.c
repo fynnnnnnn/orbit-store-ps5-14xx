@@ -292,8 +292,10 @@ int state_save_locked(void) {
     const uint64_t generation = ++snapshot_generation;
     char *s = cJSON_PrintUnformatted(o);
     cJSON_Delete(o);
-    if (!s)
+    if (!s) {
+        state_outcome_locked(generation, -1);
         return -1;
+    }
     int rc = state_file_write(orbit.state_fd, generation, s, strlen(s));
     free(s);
     state_outcome_locked(generation, rc);
@@ -316,8 +318,12 @@ int state_snapshot_save(StateSnapshot *snapshot) {
     cJSON_Delete(snapshot->json);
     const uint64_t generation = snapshot->generation;
     free(snapshot);
-    if (!s)
+    if (!s) {
+        pthread_mutex_lock(&orbit.mutex);
+        state_outcome_locked(generation, -1);
+        pthread_mutex_unlock(&orbit.mutex);
         return -1;
+    }
     int rc = state_file_write(orbit.state_fd, generation, s, strlen(s));
     free(s);
     pthread_mutex_lock(&orbit.mutex);
@@ -345,10 +351,54 @@ static int backup_legacy_state(const char *data, size_t length) {
     else orbit.queue_backup_created = true;
     return rc;
 }
-int state_load(void) {
-    int fd = openat(orbit.state_fd, "state.json", O_RDONLY | O_NOFOLLOW);
-    if (fd < 0)
-        return errno == ENOENT ? 0 : -1;
+static void state_reset_defaults(void) {
+    orbit.debrid_next_create = 0;
+    orbit.preferred_storage[0] = 0;
+    orbit.delete_archives = true;
+    orbit.extract_archives = true;
+    orbit.download_notifications = true;
+    orbit.notify_events = NOTIFY_EVENTS_ALL;
+    orbit.notified_update[0] = 0;
+    orbit.delete_packages = false;
+    orbit.shutdown_when_done = false;
+    orbit.shutdown_job[0] = 0;
+    memset(orbit.shutdown_holds, 0, sizeof orbit.shutdown_holds);
+    orbit.history_files[0] = 0;
+    orbit.always_use_torbox = false;
+    orbit.last_delivery[0] = 0;
+    orbit.download_policy = (DownloadPolicy)DOWNLOAD_POLICY_DEFAULT;
+    orbit.concurrent_downloads = ORBIT_DEFAULT_DOWNLOADS;
+    orbit.download_connections = ORBIT_DEFAULT_CONNECTIONS;
+    memset(&orbit.sources, 0, sizeof orbit.sources);
+    memset(orbit.tokens, 0, sizeof orbit.tokens);
+    memset(orbit.token_used, 0, sizeof orbit.token_used);
+    orbit.token_count = 0;
+    cJSON_Delete(orbit.saved_filters);
+    orbit.saved_filters = NULL;
+    memset(orbit.favorites, 0, sizeof orbit.favorites);
+    orbit.favorite_count = 0;
+    memset(orbit.jobs, 0, sizeof orbit.jobs);
+    orbit.job_count = 0;
+}
+static int preserve_corrupt_state(void) {
+    char nonce[17], name[64];
+    random_hex(nonce, 8);
+    snprintf(name, sizeof name, "state.corrupt-%s.json", nonce);
+    if (renameat(orbit.state_fd, "state.json", orbit.state_fd, name) != 0)
+        return -1;
+    while (fsync(orbit.state_fd) != 0 && errno == EINTR) {}
+    orbit.queue_backup_created = true;
+    return 0;
+}
+static int load_state_file(const char *filename, bool *missing, char **raw_out, size_t *raw_len_out) {
+    *missing = false;
+    *raw_out = NULL;
+    *raw_len_out = 0;
+    int fd = openat(orbit.state_fd, filename, O_RDONLY | O_NOFOLLOW);
+    if (fd < 0) {
+        if (errno == ENOENT) *missing = true;
+        return -1;
+    }
     struct stat st;
     if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size < 2 ||
         (uint64_t)st.st_size > ORBIT_STATE_MAX_BYTES) {
@@ -396,12 +446,12 @@ int state_load(void) {
         cJSON_Delete(o);
         return -1;
     }
-    free(s);
+    state_reset_defaults();
     const cJSON *x;
     const cJSON *next_create = cJSON_GetObjectItemCaseSensitive(o, "debridNextCreate");
     if (next_create) {
         if (!cJSON_IsNumber(next_create) || !(next_create->valuedouble >= 0 && next_create->valuedouble <= 4102444800.0) ||
-            next_create->valuedouble != (double)(time_t)next_create->valuedouble) { cJSON_Delete(o); return -1; }
+            next_create->valuedouble != (double)(time_t)next_create->valuedouble) { goto invalid; }
         orbit.debrid_next_create = (time_t)next_create->valuedouble;
     }
     copy_text(orbit.preferred_storage, sizeof orbit.preferred_storage,
@@ -457,9 +507,11 @@ int state_load(void) {
         orbit.sources.acknowledged_at = (time_t)json_int(sources, "acknowledgedAt");
     }
     /* tokenUsed lines up with tokens; releases before 1.8.1 saved no times. */
+    const cJSON *tokens = cJSON_GetObjectItemCaseSensitive(o, "tokens");
+    if (tokens && !cJSON_IsArray(tokens)) goto invalid;
     const cJSON *used = cJSON_GetObjectItemCaseSensitive(o, "tokenUsed");
     int token_index = 0;
-    cJSON_ArrayForEach(x, cJSON_GetObjectItemCaseSensitive(o, "tokens")) {
+    cJSON_ArrayForEach(x, tokens) {
         const cJSON *when = cJSON_GetArrayItem(used, token_index++);
         if (cJSON_IsString(x) && strlen(x->valuestring) == 64 && orbit.token_count < 16) {
             orbit.token_used[orbit.token_count] = cJSON_IsNumber(when) && when->valuedouble > 0 ? (time_t)when->valuedouble : 0;
@@ -467,7 +519,9 @@ int state_load(void) {
         }
     }
     saved_filters_load_locked(cJSON_GetObjectItemCaseSensitive(o, "savedFilters"));
-    cJSON_ArrayForEach(x, cJSON_GetObjectItemCaseSensitive(o, "favorites")) {
+    const cJSON *favorites = cJSON_GetObjectItemCaseSensitive(o, "favorites");
+    if (favorites && !cJSON_IsArray(favorites)) goto invalid;
+    cJSON_ArrayForEach(x, favorites) {
         if (!cJSON_IsString(x) || !*x->valuestring || strlen(x->valuestring) >= 64 ||
             orbit.favorite_count >= ORBIT_MAX_RELEASES)
             continue;
@@ -478,15 +532,16 @@ int state_load(void) {
         if (!duplicate)
             copy_text(orbit.favorites[orbit.favorite_count++], 64, x->valuestring);
     }
-    cJSON_ArrayForEach(x, cJSON_GetObjectItemCaseSensitive(o, "jobs")) {
+    const cJSON *jobs = cJSON_GetObjectItemCaseSensitive(o, "jobs");
+    if (jobs && !cJSON_IsArray(jobs)) goto invalid;
+    cJSON_ArrayForEach(x, jobs) {
         Release snapshot, *r = release_find(json_text(x, "releaseId"));
         const cJSON *saved = cJSON_GetObjectItemCaseSensitive(x, "release");
         if (saved) {
             /* A bad saved identity must never silently switch to the current file. */
             if (release_parse(saved, &snapshot, true) ||
                 strcmp(snapshot.id, json_text(x, "releaseId"))) {
-                cJSON_Delete(o);
-                return -1;
+                goto invalid;
             }
             r = &snapshot;
         }
@@ -500,7 +555,7 @@ int state_load(void) {
             if (strcmp(r->source, "vikingfile") || !cJSON_IsNumber(viking) ||
                 (viking->valuedouble != 1 && viking->valuedouble != 2 && viking->valuedouble != 3) ||
                 !cJSON_IsNumber(user) || user->valuedouble < -1 || user->valuedouble > INT_MAX ||
-                floor(user->valuedouble) != user->valuedouble) { cJSON_Delete(o); return -1; }
+                floor(user->valuedouble) != user->valuedouble) { goto invalid; }
             j->release.viking_context = (unsigned)viking->valueint;
             j->release.viking_user = user->valueint;
             j->release.viking_authenticated = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(x, "vikingAuthenticated"));
@@ -526,13 +581,13 @@ int state_load(void) {
         if (password) {
             if (!r->compression[0] || !cJSON_IsString(password) ||
                 !*password->valuestring || strlen(password->valuestring) >= sizeof j->archive_password) {
-                cJSON_Delete(o); return -1;
+                goto invalid;
             }
             for (const unsigned char *p = (const void *)password->valuestring; *p; p++)
-                if (*p < 32 || *p == 127) { cJSON_Delete(o); return -1; }
+                if (*p < 32 || *p == 127) { goto invalid; }
             copy_text(j->archive_password, sizeof j->archive_password, password->valuestring);
         }
-        if (strchr(j->output, '/') || !strcmp(j->output, "..")) { cJSON_Delete(o); return -1; }
+        if (strchr(j->output, '/') || !strcmp(j->output, "..")) { goto invalid; }
         j->archive_ready = r->compression[0] && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(x, "archiveReady"));
         j->archive_locked = j->archive_ready && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(x, "archiveLocked"));
         const cJSON *inspected = cJSON_GetObjectItemCaseSensitive(x, "inspectedBytes");
@@ -543,7 +598,7 @@ int state_load(void) {
                 floor(inspected->valuedouble) != inspected->valuedouble ||
                 (*format && strcmp(format, "PKG") && strcmp(format, "exFAT") && strcmp(format, "FFPFSC") &&
                  strcmp(format, "Game folder") && strcmp(format, "Unknown"))) {
-                cJSON_Delete(o); return -1;
+                goto invalid;
             }
             j->inspected_size = (int64_t)inspected->valuedouble;
             copy_text(j->inspected_format, sizeof j->inspected_format, format);
@@ -554,11 +609,11 @@ int state_load(void) {
         j->auto_install = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(x, "autoInstall"));
         const char *after = json_text(x, "installAfter");
         if (strlen(after) >= sizeof j->install_after || (*after && strspn(after, "0123456789abcdef") != strlen(after))) {
-            cJSON_Delete(o); return -1;
+            goto invalid;
         }
         copy_text(j->install_after, sizeof j->install_after, after);
         const char *delivery = json_text(x, "delivery");
-        if (*delivery && strcmp(delivery, "direct") && strcmp(delivery, "torbox")) { cJSON_Delete(o); return -1; }
+        if (*delivery && strcmp(delivery, "direct") && strcmp(delivery, "torbox")) { goto invalid; }
         if (!strcmp(delivery, "torbox")) {
             const cJSON *web = cJSON_GetObjectItemCaseSensitive(x, "debridId"),
                         *file = cJSON_GetObjectItemCaseSensitive(x, "debridFile");
@@ -569,7 +624,7 @@ int state_load(void) {
                 !(web->valuedouble >= -1 && web->valuedouble <= 9007199254740991.0) ||
                 !(file->valuedouble >= -1 && file->valuedouble <= 9007199254740991.0) ||
                 web->valuedouble != (double)(int64_t)web->valuedouble ||
-                file->valuedouble != (double)(int64_t)file->valuedouble) { cJSON_Delete(o); return -1; }
+                file->valuedouble != (double)(int64_t)file->valuedouble) { goto invalid; }
             copy_text(j->delivery, sizeof j->delivery, "torbox");
             copy_text(j->debrid_account, sizeof j->debrid_account, json_text(x, "debridAccount"));
             j->debrid_id = (int64_t)web->valuedouble; j->debrid_file = (int64_t)file->valuedouble;
@@ -594,8 +649,7 @@ int state_load(void) {
                   (schema >= 7 && count >= 1)) ||
                 count > ORBIT_MAX_RANGES ||
                 (count > 1 && (!j->etag[0] || !strncmp(j->etag, "W/", 2)))) {
-                cJSON_Delete(o);
-                return -1;
+                goto invalid;
             }
             j->range_count = (unsigned)count;
             j->received = 0;
@@ -605,8 +659,7 @@ int state_load(void) {
                                  range_boundary(r->size, j->range_count, i);
                 if (!cJSON_IsNumber(v) || !(v->valuedouble >= 0 && v->valuedouble <= length) ||
                     v->valuedouble != (double)(int64_t)v->valuedouble) {
-                    cJSON_Delete(o);
-                    return -1;
+                    goto invalid;
                 }
                 j->range_received[i] = (int64_t)v->valuedouble;
                 j->received += j->range_received[i];
@@ -638,5 +691,47 @@ int state_load(void) {
         }
     }
     cJSON_Delete(o);
+    *raw_out = s;
+    *raw_len_out = n;
     return 0;
+invalid:
+    free(s);
+    cJSON_Delete(o);
+    state_reset_defaults();
+    return -1;
+}
+int state_load(void) {
+    bool main_missing = false;
+    char *raw = NULL;
+    size_t raw_len = 0;
+    if (load_state_file("state.json", &main_missing, &raw, &raw_len) == 0) {
+        struct stat bak_st;
+        if (fstatat(orbit.state_fd, "state.json.bak", &bak_st, AT_SYMLINK_NOFOLLOW) != 0 &&
+            errno == ENOENT)
+            (void)state_file_sync_backup(orbit.state_fd, raw, raw_len);
+        free(raw);
+        return 0;
+    }
+    bool bak_missing = false;
+    char *bak_raw = NULL;
+    size_t bak_len = 0;
+    if (load_state_file("state.json.bak", &bak_missing, &bak_raw, &bak_len) == 0) {
+        bool preserved = main_missing || preserve_corrupt_state() == 0;
+        if (preserved) {
+            if (state_file_write_recovered(orbit.state_fd, bak_raw, bak_len) != 0)
+                fputs("Recovered state from backup in memory, but rewriting state.json failed.\n",
+                      stderr);
+            else
+                fputs("Recovered saved state from state.json.bak.\n", stderr);
+        } else {
+            fputs("Recovered state from backup in memory; preserving unreadable state.json.\n",
+                  stderr);
+        }
+        free(bak_raw);
+        return 0;
+    }
+    if (main_missing && bak_missing)
+        return 0;
+    /* Both main state and backup are unreadable; never overwrite existing files with an empty queue. */
+    return -1;
 }
