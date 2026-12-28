@@ -306,7 +306,7 @@ function HomebrewDetailView({
           <div className="hb-safety-row">
             <span className="hb-pill hb-pill-verified">
               <Glyph name="check" size={14} stroke={2.2} />
-              {t("SHA-256 verified · GitHub Release")}
+              {t("GitHub Release · SHA-256 checked")}
             </span>
             {(detail?.sandbox || app.sandbox) === "stays" && (
               <span className="hb-pill">{t("Stays in sandbox")}</span>
@@ -323,7 +323,7 @@ function HomebrewDetailView({
 
       {!isPaired && (
         <div className="hb-status-card">
-          <p>{t("Pair this device to load verified release details and download homebrew apps.")}</p>
+          <p>{t("Pair this device to load release details and download homebrew apps.")}</p>
           <button
             type="button"
             className="primary"
@@ -336,7 +336,7 @@ function HomebrewDetailView({
 
       {isPaired && loading && (
         <div className="hb-status-card" role="status" aria-live="polite">
-          <p>{t("Loading verified release details from prosperostore.net…")}</p>
+          <p>{t("Loading release details from prosperostore.net…")}</p>
         </div>
       )}
 
@@ -669,7 +669,7 @@ export function Homebrew({
 
       <p className="hb-banner">
         {t(
-          "Community PS5 homebrew from prosperostore.net · Verified GitHub releases with SHA-256 · Launching homebrew apps requires kstuff and ShadowMount+ or Kraken Mount.",
+          "Community PS5 homebrew indexed by prosperostore.net · GitHub release links and SHA-256 hashes come from the catalogue · Launching homebrew apps requires kstuff and ShadowMount+ or Kraken Mount.",
         )}
       </p>
 

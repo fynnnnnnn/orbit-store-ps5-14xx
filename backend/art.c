@@ -5,6 +5,7 @@
 #include "art_disk.h"
 #include "orbit.h"
 #include "catalog_view.h"
+#include "provider_network.h"
 #include <curl/curl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -260,6 +261,9 @@ static bool fetch(CURL *curl, const char *source, Buffer *buf, const char **mime
     curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, protocols);
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 3L);
+#ifndef ORBIT_TEST
+    curl_easy_setopt(curl, CURLOPT_OPENSOCKETFUNCTION, provider_open_socket);
+#endif
     curl_easy_setopt(curl, CURLOPT_MAXFILESIZE_LARGE, (curl_off_t)ART_MAX_BYTES);
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 8L);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, 25L);
