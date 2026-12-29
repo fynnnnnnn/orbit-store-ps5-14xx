@@ -22,20 +22,32 @@ Unofficial community build. Not a product of Sony, and not affiliated with the o
 - **Updated catalogue (`backend/catalog.c`):** Bundles `catalogue-r131` (3,125 games, 6,765 releases, 670 add-ons) and
   points live refreshes (**App settings → Game catalogue → Refresh catalogue**) to
   `https://raw.githubusercontent.com/S0niSucks/orbit-store-ps5/main/catalogue-v8.enc`.
-- **Own update, TV-app & announcement feeds (`backend/updates.c`, `backend/tvapp.c`, `backend/announcements.c`):**
-  Pointed all feeds to `fynnnnnnn/orbit-store-ps5-14xx` with own `1.0.x` versioning (`ORBIT_VERSION`) so the in-app
-  updater can never overwrite the console with an incompatible upstream SDK v0.43 build, and any stale upstream sunset
-  notice is cleared automatically.
-- **Homebrew tab (`backend/homebrew.c`, `src/Homebrew.tsx`):** Dedicated **Homebrew** tab across all web UI layouts
-  (Store, Crossbar, Cinema, Panorama) powered by the live [prosperostore.net](https://prosperostore.net) API
-  (`darkxex/ps5-homebrew-catalog`) with local disk caching, category/type filters, search, verified GitHub release
-  downloads with SHA-256 verification and automatic extraction to `homebrew/`.
-- **Performance & handoff upgrades (`backend/catalog.c`, `backend/art.c`, `backend/main.c`):** Raised catalogue limits
-  to **16,384 releases / 32 MiB** with dynamic release storage, replaced `O(N²)` catalogue validation/counting loops
-  with hash tables + `O(1)` cached status counts, reused persistent TLS `CURL` handles across **4** artwork workers,
-  and added seamless **auto-handoff on relaunch** (starting a newer or identical `orbit_store.elf` cleanly pauses
-  active downloads with auto-resume, stops the running instance and takes over automatically).
-- **Cleanup:** Removed the upstream funding/donation fetcher & UI (`backend/support.c`) and legacy v0.6 notice.
+- **Own update & announcement feeds (`backend/updates.c`, `backend/announcements.c`, `backend/tvapp.c`):**
+  Pointed update and announcement feeds to `fynnnnnnn/orbit-store-ps5-14xx` with own `1.x.y` versioning (`ORBIT_VERSION`)
+  so the in-app updater can never overwrite the console with an incompatible upstream SDK v0.43 build, and any stale
+  upstream sunset notice is cleared automatically. The upstream in-app TV-app `.ffpkg` updater is cleanly disabled for
+  the 14.00+ build (install/update the TV app via `PPSA99177_1440.zip` from GitHub Releases).
+- **Homebrew tab (`backend/homebrew.c`, `src/Homebrew.tsx`, `backend/api.c`):** Dedicated **Homebrew** tab across all
+  web UI layouts (Store, Crossbar, Cinema, Panorama) powered by the live [prosperostore.net](https://prosperostore.net)
+  API (`darkxex/ps5-homebrew-catalog`) with local disk caching, category/type filters, search, strict 64-char SHA-256
+  and UTF-8 boundary validation, pairing + refresh cooldown on detail fetches, full cache invalidation on refresh, and
+  GitHub release downloads checked against the catalogue's SHA-256 checksum with automatic extraction to `homebrew/`.
+- **Persistence, integrity & USB/exFAT safety (`backend/state_file.c`, `backend/state.c`, `backend/fs_sync.h`,
+  `backend/transfer.c`, `backend/extract.c`, `backend/receive.c`, `backend/files.c`):** Unified 8 MiB limit on
+  `state.json` save/load, atomic `state.json.bak` mirroring with automatic backup recovery (preserving unreadable files
+  as `state.corrupt-*.json`), full SHA-256 re-verification before extraction retries (`archive_ready`), and a shared
+  `orbit_sync_fd()` helper that retries `EINTR`, tolerates unsupported directory `fsync()` on external exFAT USB drives,
+  and preserves already-published files with a `Sync unconfirmed` warning on genuine post-publish I/O errors.
+- **Performance, artwork & handoff upgrades (`backend/catalog.c`, `backend/art.c`, `backend/main.c`,
+  `backend/transfer.c`, `backend/transfer_writer.c`):** Raised catalogue limits to **16,384 releases / 32 MiB** with
+  dynamic release storage, replaced `O(N²)` catalogue validation/counting loops with hash tables + `O(1)` cached status
+  counts, reused persistent TLS `CURL` handles across **4** artwork workers (fixing failed-slot reuse and blocking
+  private LAN IPs on redirects), added **auto-handoff on relaunch** over loopback HTTP (pausing active downloads with
+  auto-resume before taking over), and increased download throughput buffers (**32 MiB** writer buffer / **1 MiB**
+  writes, **256 KiB** libcurl receive buffer, **8 s** checkpoints with throttled `state.json.bak` mirroring, and reused
+  USB `CURL` handles with 32 MiB windows).
+- **Cleanup & CI:** Removed the upstream funding/donation fetcher & UI (`backend/support.c`) and legacy v0.6 notice;
+  added host C regression tests (`tools/test.py` under ASan + UBSan, plus ThreadSanitizer on Linux GitHub Actions CI).
 
 ## Releases & Downloads
 
@@ -58,8 +70,13 @@ Every release on the [Releases page](https://github.com/fynnnnnnn/orbit-store-ps
 | Firmware | Status | Notes |
 |---|---|---|
 | **14.40** | ✅ Tested | Launch, Media-tab tile registration, UI, downloads and installation verified on a retail PS5 14.40 |
-| **14.00, 14.10, 14.20, 14.22, 14.23, 14.42** | 🟡 Untested, expected to work | Covered by the same SDK kernel table and dynamic tile fallback |
-| Below 14.00 (`1.00` – `13.60`) | ℹ️ Use upstream | The original [saawant12/orbit-store-ps5](https://github.com/saawant12/orbit-store-ps5) release already supports these firmwares (this build should also work if you want the `S0niSucks` catalogue feed) |
+| **14.00, 14.10, 14.20, 14.22, 14.23, 14.42** | 🟡 Untested, likely to work | Covered by the same SDK kernel table and dynamic tile fallback |
+| Below 14.00 (`1.00` – `13.60`) | ℹ️ Use upstream | The original [saawant12/orbit-store-ps5](https://github.com/saawant12/orbit-store-ps5) release already supports these firmwares (this build may also work if you want the `S0niSucks` catalogue feed) |
+
+**Save your game before the first start.**
+
+Not tested yet on real PS5 hardware: rest mode recovery, external exFAT USB storage, firmwares other than 14.40,
+and migrating an existing v1.2.1 queue.
 
 ## Start
 
@@ -98,16 +115,25 @@ The build uses portable tools in `..\..\HomeBrew\_toolchain` (or set `ORBIT_TOOL
 
 ```powershell
 npm.cmd ci                        # once: installs React/Vite web UI dependencies
+python tools\test.py              # runs host C regression suites (ASan + UBSan; Linux CI adds TSan)
 python tools\build.py --ui        # builds web UI, embeds catalogue & compiles orbit_store.elf
-python tools\verify.py            # checks 14.xx offsets, own feeds, DT_NEEDED and SHA-256
+python tools\verify.py            # checks 14.xx offsets, own feeds, DT_NEEDED, SHA-256 & TV ZIP ELF
 ```
 
-Pass `--pack-tv` to also repackage `PPSA99177_1440.zip` with the new `orbit_store.elf`, or run a full one-click
-build + check + push + GitHub release via:
+Pass `--pack-tv` to also repackage `PPSA99177_1440.zip` with the new `orbit_store.elf` (and `--tv-zip <path>` to
+`verify.py` to enforce a byte-for-byte ELF match), or run a full release (tests, typecheck, build, verify, privacy
+check, tag + GitHub release upload before pushing `main`) via:
 
 ```powershell
-.\tools\publish.ps1 -Version 1.0.2 -Message "Release notes"
+.\tools\publish.ps1 -Version 1.2.5 -Message "chore: bump version to 1.2.5"
 ```
+
+## Feedback
+
+Feedback is welcome — bugs, ideas, or test reports on other 14.xx firmwares:
+
+- **Bugs and ideas:** [open an issue](https://github.com/fynnnnnnn/orbit-store-ps5-14xx/issues/new/choose)
+- **Anything else:** Discord **`zxlx`**
 
 ## Safety
 
@@ -125,3 +151,5 @@ GPL-3.0-or-later, see [LICENSE](LICENSE) and [THIRD-PARTY-NOTICES.md](THIRD-PART
 - Toolchain & libraries: [ps5-payload-dev/sdk](https://github.com/ps5-payload-dev/sdk),
   [PacBrew](https://github.com/ps5-payload-dev/pacbrew-repo), 7-Zip, UnRAR, SQLite, cJSON, libcurl, OpenSSL,
   libmicrohttpd, libarchive, zlib, bzip2, xz
+
+AI was used to write this software.
