@@ -131,7 +131,7 @@ static void *writer_main(void *arg) {
         pthread_mutex_lock(&w->mutex);
         while (!w->buffered && !w->closing) {
             wait_briefly(w);
-            if (dirty && now() - w->last_checkpoint >= 2) break;
+            if (dirty && now() - w->last_checkpoint >= TRANSFER_CHECKPOINT_SECONDS) break;
         }
         size_t size = 0;
         unsigned index = ready_range(w, next);
@@ -208,7 +208,7 @@ static void *writer_main(void *arg) {
             pthread_cond_broadcast(&w->changed);
             pthread_mutex_unlock(&w->mutex);
         }
-        if (dirty && now() - w->last_checkpoint >= 2) {
+        if (dirty && now() - w->last_checkpoint >= TRANSFER_CHECKPOINT_SECONDS) {
             if (checkpoint(w)) return NULL;
             dirty = false;
         }
@@ -223,8 +223,12 @@ TransferWriter *transfer_writer_start(Job *job, int fd, double started, char *er
     atomic_init(&w->failed, false);
     w->job = job; w->fd = fd; w->count = job->range_count;
     if (!w->count || w->count > ORBIT_MAX_RANGES) goto failure;
-    w->capacity = TRANSFER_BUFFER_BYTES / w->count;
-    w->memory = malloc(TRANSFER_BUFFER_BYTES);
+    pthread_mutex_lock(&orbit.mutex);
+    unsigned concurrent = orbit.concurrent_downloads ? orbit.concurrent_downloads : 1;
+    pthread_mutex_unlock(&orbit.mutex);
+    size_t pool_bytes = concurrent > 2 ? TRANSFER_BUFFER_SHARED_BYTES : TRANSFER_BUFFER_BYTES;
+    w->capacity = pool_bytes / w->count;
+    w->memory = malloc(pool_bytes);
     w->block = malloc(TRANSFER_WRITE_BYTES);
     if (!w->memory || !w->block) goto failure;
     for (unsigned i = 0; i < w->count; i++) {

@@ -18,6 +18,14 @@ static pthread_mutex_t save_lock = PTHREAD_MUTEX_INITIALIZER;
 /* save_lock: the newest snapshot renamed into state.json, and the newest
  * whose rename a directory fsync has made durable. */
 static uint64_t renamed, durable;
+static double last_backup_at;
+#define STATE_BACKUP_MIN_INTERVAL 30.0
+
+static double monotonic_now(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+}
 
 #ifdef ORBIT_TEST
 /* ORBIT_TEST_STATE_SAVE_MS: storage that takes this long to save state. */
@@ -82,6 +90,7 @@ static int write_temp_and_rename(int directory, const char *tmp_name, const char
 void state_file_reset_for_test(void) {
     pthread_mutex_lock(&save_lock);
     renamed = durable = 0;
+    last_backup_at = 0;
     pthread_mutex_unlock(&save_lock);
 }
 #endif
@@ -106,7 +115,8 @@ int state_file_write_recovered(int directory, const char *data, size_t length) {
     return rc;
 }
 
-int state_file_write(int directory, uint64_t generation, const char *data, size_t length) {
+static int state_file_write_impl(int directory, uint64_t generation, const char *data,
+                                 size_t length, bool force_backup) {
     if (!valid_state_payload(data, length))
         return -1;
     int rc = -1;
@@ -128,14 +138,28 @@ int state_file_write(int directory, uint64_t generation, const char *data, size_
             rc = fsync_retry(directory);
             if (rc == 0) {
                 durable = generation;
+                double now = monotonic_now();
+                bool want_backup = force_backup || last_backup_at == 0 ||
+                                   now - last_backup_at >= STATE_BACKUP_MIN_INTERVAL;
                 /* Atomically mirror the last known-good snapshot to state.json.bak.
                  * A backup failure leaves the previous intact backup untouched. */
-                if (write_temp_and_rename(directory, "state.bak.tmp", "state.json.bak",
-                                          data, length) == 0)
-                    (void)fsync_retry(directory);
+                if (want_backup &&
+                    write_temp_and_rename(directory, "state.bak.tmp", "state.json.bak",
+                                          data, length) == 0) {
+                    if (fsync_retry(directory) == 0)
+                        last_backup_at = now;
+                }
             }
         }
     }
     pthread_mutex_unlock(&save_lock);
     return rc;
+}
+
+int state_file_write(int directory, uint64_t generation, const char *data, size_t length) {
+    return state_file_write_impl(directory, generation, data, length, true);
+}
+
+int state_file_write_checkpoint(int directory, uint64_t generation, const char *data, size_t length) {
+    return state_file_write_impl(directory, generation, data, length, false);
 }

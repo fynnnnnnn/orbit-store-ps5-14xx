@@ -234,6 +234,18 @@ static void test_full_disk_preserves_state(void) {
     CHECK(state_load() == 0);
     CHECK(!strcmp(orbit.preferred_storage, "newer"));
 
+    /* Checkpoint writes update state.json every time while throttling state.json.bak fsyncs. */
+    const char *cp1 = "{\"schema\":8,\"preferredStorage\":\"cp1\",\"jobs\":[]}";
+    const char *cp2 = "{\"schema\":8,\"preferredStorage\":\"cp2\",\"jobs\":[]}";
+    CHECK(state_file_write_checkpoint(orbit.state_fd, 60, cp1, strlen(cp1)) == 0);
+    int fsyncs_before = g_test_faults.fsync_calls;
+    CHECK(state_file_write_checkpoint(orbit.state_fd, 61, cp2, strlen(cp2)) == 0);
+    int fsyncs_delta = g_test_faults.fsync_calls - fsyncs_before;
+    CHECK(fsyncs_delta == 2); /* Only state.tmp + dir fsync; state.json.bak throttled! */
+    state_reset_defaults();
+    CHECK(state_load() == 0);
+    CHECK(!strcmp(orbit.preferred_storage, "cp2"));
+
     test_close_dir(orbit.state_fd);
     orbit.state_fd = -1;
     test_rmdir_tree(dir);

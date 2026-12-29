@@ -324,7 +324,7 @@ int state_snapshot_save(StateSnapshot *snapshot) {
         pthread_mutex_unlock(&orbit.mutex);
         return -1;
     }
-    int rc = state_file_write(orbit.state_fd, generation, s, strlen(s));
+    int rc = state_file_write_checkpoint(orbit.state_fd, generation, s, strlen(s));
     free(s);
     pthread_mutex_lock(&orbit.mutex);
     state_outcome_locked(generation, rc);

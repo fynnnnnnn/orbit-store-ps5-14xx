@@ -493,10 +493,15 @@ static CURL *request(Transfer *t) {
 #ifdef ORBIT_BENCHMARK
     Transfer *owner = t->owner ? t->owner : t;
     if (owner->curl_buffer) curl_easy_setopt(c, CURLOPT_BUFFERSIZE, owner->curl_buffer);
+    else curl_easy_setopt(c, CURLOPT_BUFFERSIZE, 256L * 1024L);
     if (owner->deadline) {
         long left = (long)((owner->deadline - seconds()) * 1000);
         curl_easy_setopt(c, CURLOPT_TIMEOUT_MS, left > 0 ? left : 1L);
     }
+#else
+    /* Larger libcurl receive buffer (default is 16 KiB) cuts TLS/mutex callback overhead
+     * while staying well below the minimum per-range writer buffer (512 KiB). */
+    curl_easy_setopt(c, CURLOPT_BUFFERSIZE, 256L * 1024L);
 #endif
     if (guarded(t)) {
         curl_easy_setopt(c, CURLOPT_PROXY, "");
@@ -859,13 +864,20 @@ static bool usb_destination(const Job *j) {
 }
 static CURLcode run_usb_ranges(Transfer *owner, struct curl_slist *conditions) {
     const unsigned connections = owner->job->transfer_connections ? owner->job->transfer_connections : 1;
-    /* Each request's window shares the 8 MiB, and fits a saved range's writer
-     * buffer; retries send fewer requests, not bigger ones. */
+    /* Each request's window shares the bounded memory pool and fits the writer's
+     * buffer; retries send fewer requests, not bigger ones. Reuse CURL handles
+     * across windows to keep TLS sessions warm and avoid per-window CA parsing. */
+    pthread_mutex_lock(&orbit.mutex);
+    unsigned concurrent = orbit.concurrent_downloads ? orbit.concurrent_downloads : 1;
+    pthread_mutex_unlock(&orbit.mutex);
+    const size_t window_bytes = concurrent > 2 ? TRANSFER_BUFFER_SHARED_BYTES : TRANSFER_BUFFER_BYTES;
     const unsigned most = owner->connections > connections ? owner->connections : connections;
     const unsigned share = most > owner->job->range_count ? most : owner->job->range_count;
-    const size_t chunk = TRANSFER_BUFFER_BYTES / share;
-    unsigned char *memory = malloc(TRANSFER_BUFFER_BYTES);
+    const size_t chunk = window_bytes / share;
+    unsigned char *memory = malloc(window_bytes);
     CURLM *multi = curl_multi_init();
+    CURL *handles[ORBIT_MAX_RANGES] = {0};
+    Transfer parts[ORBIT_MAX_RANGES] = {0};
     CURLcode result = CURLE_OK;
     if (!memory || !multi) { result = CURLE_OUT_OF_MEMORY; goto done; }
     curl_multi_setopt(multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, (long)connections);
@@ -879,18 +891,24 @@ static CURLcode run_usb_ranges(Transfer *owner, struct curl_slist *conditions) {
         int64_t cursor = base + owner->live[segment];
         while (cursor < limit) {
             if (controlled(owner)) { result = CURLE_ABORTED_BY_CALLBACK; goto done; }
-            CURL *handles[ORBIT_MAX_RANGES] = {0};
             bool added[ORBIT_MAX_RANGES] = {false};
-            Transfer parts[ORBIT_MAX_RANGES] = {0};
             unsigned count = 0;
             int64_t next = cursor;
             for (; count < connections && next < limit; count++) {
                 int64_t end = limit - next < (int64_t)chunk ? limit : next + (int64_t)chunk;
                 parts[count] = (Transfer){.job = owner->job, .release = owner->release,
                     .fd = owner->fd, .owner = owner, .segment = (int)segment,
-                    .offset = next, .limit = end, .window_buffer = memory + count * chunk};
-                handles[count] = request(&parts[count]);
-                if (!handles[count]) { result = CURLE_FAILED_INIT; break; }
+                    .offset = next, .limit = end, .length = -1, .start = -1, .end = -1,
+                    .total = -1, .window_buffer = memory + count * chunk};
+                if (!handles[count]) {
+                    handles[count] = request(&parts[count]);
+                    if (!handles[count]) { result = CURLE_FAILED_INIT; break; }
+                } else {
+                    parts[count].handle = handles[count];
+                    parts[count].via_direct = owner->direct && owner->direct[0];
+                    curl_easy_setopt(handles[count], CURLOPT_URL,
+                                     parts[count].via_direct ? owner->direct : owner->release->url);
+                }
                 set_range(handles[count], next, end, conditions);
                 if (curl_multi_add_handle(multi, handles[count]) != CURLM_OK) {
                     result = CURLE_FAILED_INIT; break;
@@ -900,9 +918,8 @@ static CURLcode run_usb_ranges(Transfer *owner, struct curl_slist *conditions) {
             }
             if (result == CURLE_OK)
                 result = perform_ranges(owner, parts, handles, multi, count, conditions);
-            for (unsigned i = 0; i < ORBIT_MAX_RANGES; i++) {
+            for (unsigned i = 0; i < count; i++) {
                 if (added[i]) curl_multi_remove_handle(multi, handles[i]);
-                if (handles[i]) curl_easy_cleanup(handles[i]);
             }
             if (result != CURLE_OK) goto done;
             double before_write = seconds();
@@ -924,6 +941,9 @@ static CURLcode run_usb_ranges(Transfer *owner, struct curl_slist *conditions) {
         }
     }
 done:
+    for (unsigned i = 0; i < ORBIT_MAX_RANGES; i++) {
+        if (handles[i]) curl_easy_cleanup(handles[i]);
+    }
     if (multi) curl_multi_cleanup(multi);
     free(memory);
     if (result != CURLE_OK && !owner->error[0])

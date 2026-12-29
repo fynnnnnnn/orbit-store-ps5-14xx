@@ -2,8 +2,10 @@
 #define ORBIT_TRANSFER_WRITER_H
 #include "orbit.h"
 
-#define TRANSFER_BUFFER_BYTES (8U * 1024 * 1024)
-#define TRANSFER_WRITE_BYTES (256U * 1024)
+#define TRANSFER_BUFFER_BYTES (32U * 1024 * 1024)
+#define TRANSFER_BUFFER_SHARED_BYTES (16U * 1024 * 1024)
+#define TRANSFER_WRITE_BYTES (1024U * 1024)
+#define TRANSFER_CHECKPOINT_SECONDS 8.0
 typedef struct TransferWriter TransferWriter;
 /* Owns neither fd nor job. The caller must join before closing/reusing either. */
 TransferWriter *transfer_writer_start(Job *job, int fd, double started, char *error, size_t cap);
