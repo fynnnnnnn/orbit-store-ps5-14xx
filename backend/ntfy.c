@@ -172,9 +172,10 @@ int ntfy_configure(const cJSON *input, char *error, size_t cap) {
     pthread_mutex_lock(&lock);
     if (cJSON_IsTrue(auth)) {
         copy_text(next.username, sizeof next.username, username);
-        /* The saved password stays unless a new one is typed, for the same username. */
+        /* The saved password stays unless a new one is typed, for the same server and username. */
         if (*password) copy_text(next.password, sizeof next.password, password);
-        else if (!strcmp(username, settings.username)) copy_text(next.password, sizeof next.password, settings.password);
+        else if (!strcmp(next.server, settings.server) && !strcmp(username, settings.username))
+            copy_text(next.password, sizeof next.password, settings.password);
         if (!next.password[0]) {
             pthread_mutex_unlock(&lock);
             forget(&next);
