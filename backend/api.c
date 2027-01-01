@@ -624,6 +624,11 @@ static enum MHD_Result route(struct MHD_Connection *c, const char *url, const ch
     }
     if (get && (!strcmp(url, "/api/v1/catalog") || !strcmp(url, "/api/v1/addons")))
         return catalog_response(c, !strcmp(url, "/api/v1/addons"));
+    /* Older web clients only fall back to the public catalogue on 404.
+     * Answer unsupported startup probes before the private API pairing guard. */
+    if (get && (!strcmp(url, "/api/v1/bootstrap") || !strcmp(url, "/api/v1/catalog/index") ||
+                !strcmp(url, "/api/v1/catalog/bootstrap")))
+        return error(c, 404, "Unknown endpoint.");
     if (get && !strcmp(url, "/api/v1/sources")) {
         pthread_mutex_lock(&orbit.mutex);
         cJSON *o = sources_json_locked();
