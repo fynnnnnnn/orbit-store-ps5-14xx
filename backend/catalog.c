@@ -19,6 +19,7 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include <zlib.h>
 
 /* v8 keeps add-ons separate from the unchanged base-game catalogue response. */
 #define CATALOG_URL "https://raw.githubusercontent.com/S0niSucks/orbit-store-ps5/main/catalogue-v8.enc"
@@ -509,10 +510,44 @@ invalid:
     cJSON_Delete(combined);
     return NULL;
 }
+/* tools/embed.py packs the bundled feed as a single gzip member. Older
+ * builds embedded plain JSON. Bound the trailer size before allocating and
+ * require zlib to validate the entire member, including CRC and length. */
+static bool unpack_bundled_feed(unsigned char **data, size_t *length) {
+    if (*length < 2 || (*data)[0] != 0x1f || (*data)[1] != 0x8b) return true;
+    if (*length < 18 || *length > CATALOG_SEAL_LIMIT) return false;
+    const unsigned char *tail = *data + *length - 4;
+    uint32_t size = tail[0] | (uint32_t)tail[1] << 8 | (uint32_t)tail[2] << 16 | (uint32_t)tail[3] << 24;
+    if (!size || size > CATALOG_SEAL_LIMIT) return false;
+    unsigned char *out = malloc(size + 1);
+    if (!out) return false;
+    z_stream z = {.next_in = *data, .avail_in = (uInt)*length, .next_out = out, .avail_out = size + 1};
+    bool ok = false;
+    if (inflateInit2(&z, 15 + 16) == Z_OK) {
+        ok = inflate(&z, Z_FINISH) == Z_STREAM_END && !z.avail_in && z.total_out == size;
+        inflateEnd(&z);
+    }
+    if (!ok) {
+        OPENSSL_cleanse(out, size + 1);
+        free(out);
+        return false;
+    }
+    out[size] = 0;
+    OPENSSL_cleanse(*data, *length);
+    free(*data);
+    *data = out;
+    *length = size;
+    return true;
+}
 int catalog_init(void) {
     unsigned char *plain = NULL;
     size_t length = 0;
     if (catalog_open(catalog_data, sizeof catalog_data, CATALOG_PURPOSE_FEED, &plain, &length)) return -1;
+    if (!unpack_bundled_feed(&plain, &length)) {
+        OPENSSL_cleanse(plain, length);
+        free(plain);
+        return -1;
+    }
     const char *end = NULL;
     cJSON *feed = cJSON_ParseWithLengthOpts((char *)plain, length + 1, &end, true);
     unsigned version = 0;

@@ -1,4 +1,5 @@
 #include "orbit.h"
+#include "catalog_view.h"
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -30,32 +31,59 @@ bool source_enabled_locked(const Release *r) {
            orbit.sources.acknowledged_at > 0 && (orbit.sources.enabled & source_flag(r->source));
 }
 
+static struct {
+    bool valid;
+    unsigned long generation;
+    size_t release_count;
+    unsigned games[5];
+    unsigned addons[5];
+} source_counts; /* Protected by orbit.mutex. */
+
 cJSON *sources_json_locked(void) {
     static const struct {
         const char *id, *label;
         bool ready;
-    } providers[] = {{"vikingfile", "Vikingfile", true}, {"archive", "Archive.org", true},
-                     {"akirabox", "AkiraBox", true}, {"datanodes", "DataNodes", true}};
+        unsigned flag;
+    } providers[] = {{"vikingfile", "Vikingfile", true, ORBIT_SOURCE_VIKINGFILE},
+                     {"archive", "Archive.org", true, ORBIT_SOURCE_ARCHIVE},
+                     {"akirabox", "AkiraBox", true, ORBIT_SOURCE_AKIRABOX},
+                     {"datanodes", "DataNodes", true, ORBIT_SOURCE_DATANODES},
+                     {"1fichier", "1fichier", true, ORBIT_SOURCE_ONEFICHIER}};
+    const size_t provider_count = sizeof providers / sizeof providers[0];
+    const unsigned long generation = catalog_generation_locked();
+    if (!source_counts.valid || source_counts.generation != generation ||
+        source_counts.release_count != orbit.release_count) {
+        memset(source_counts.games, 0, sizeof source_counts.games);
+        memset(source_counts.addons, 0, sizeof source_counts.addons);
+        for (size_t j = 0; j < orbit.release_count; j++) {
+            unsigned flag = source_flag(orbit.releases[j].source);
+            if (!flag) continue;
+            for (size_t i = 0; i < provider_count; i++) {
+                if (providers[i].flag == flag) {
+                    if (orbit.releases[j].addon_id[0]) source_counts.addons[i]++;
+                    else source_counts.games[i]++;
+                    break;
+                }
+            }
+        }
+        source_counts.generation = generation;
+        source_counts.release_count = orbit.release_count;
+        source_counts.valid = true;
+    }
     cJSON *o = cJSON_CreateObject(), *enabled = cJSON_AddArrayToObject(o, "enabled"),
           *options = cJSON_AddArrayToObject(o, "options");
     bool acknowledged = orbit.sources.notice_version == ORBIT_SOURCE_NOTICE_VERSION &&
                         orbit.sources.acknowledged_at > 0;
     cJSON_AddBoolToObject(o, "acknowledged", acknowledged);
     cJSON_AddNumberToObject(o, "noticeVersion", ORBIT_SOURCE_NOTICE_VERSION);
-    for (size_t i = 0; i < sizeof providers / sizeof providers[0]; i++) {
-        if (acknowledged && (orbit.sources.enabled & source_flag(providers[i].id)))
+    for (size_t i = 0; i < provider_count; i++) {
+        if (acknowledged && (orbit.sources.enabled & providers[i].flag))
             cJSON_AddItemToArray(enabled, cJSON_CreateString(providers[i].id));
-        unsigned count = 0, addon_count = 0;
-        for (size_t j = 0; j < orbit.release_count; j++)
-            if (!strcmp(orbit.releases[j].source, providers[i].id)) {
-                if (orbit.releases[j].addon_id[0]) addon_count++;
-                else count++;
-            }
         cJSON *p = cJSON_CreateObject();
         cJSON_AddStringToObject(p, "id", providers[i].id);
         cJSON_AddStringToObject(p, "label", providers[i].label);
-        cJSON_AddNumberToObject(p, "releaseCount", count);
-        cJSON_AddNumberToObject(p, "addonReleaseCount", addon_count);
+        cJSON_AddNumberToObject(p, "releaseCount", source_counts.games[i]);
+        cJSON_AddNumberToObject(p, "addonReleaseCount", source_counts.addons[i]);
         cJSON_AddBoolToObject(p, "downloadReady", providers[i].ready);
         cJSON_AddItemToArray(options, p);
     }
@@ -131,7 +159,8 @@ int sources_set_locked(const cJSON *input, char *err, size_t cap) {
         if (!source_enabled_locked(&j->release) && job_active(j)) j->pause = true;
     }
     free(previous);
+    catalog_view_invalidate_locked();
     browser_source_changed_locked();
-    pthread_cond_signal(&orbit.changed);
+    pthread_cond_broadcast(&orbit.changed);
     return 200;
 }

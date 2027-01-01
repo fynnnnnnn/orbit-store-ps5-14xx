@@ -95,6 +95,75 @@ export interface Game extends AddonIdentity {
   newOnOrbitRank?: number | null;
   insights?: import("./insights").GameInsights;
   releases: Release[];
+  /** True when loaded from compact /catalog/bootstrap or /catalog/index (detail fields lazy-loaded). */
+  compact?: boolean;
+  /** Returned by /catalog/game/<id> when known, even before /addons finishes loading. */
+  addonCount?: number;
+}
+export interface CompactRelease extends AddonIdentity {
+  id: string;
+  titleId: string;
+  sizeBytes: number;
+  sourceId: SourceId;
+  provider: string;
+  format: Release["format"];
+  contentFormat?: Release["contentFormat"];
+  assetCompression?: Release["assetCompression"];
+  compression?: Release["compression"];
+  archivePassword?: string;
+  extractedBytes?: number;
+  archiveContents?: Release["archiveContents"];
+  notes?: string;
+  region?: Release["region"];
+  version?: string | null;
+  filename: string;
+  consoleVerified?: boolean;
+  browserAvailable?: boolean;
+  directAvailable?: boolean;
+  requiredFirmware?: string;
+  maxFirmware?: string;
+  firmwareIssue?: Release["firmwareIssue"];
+  mounter?: Release["mounter"];
+  tags?: string[];
+}
+export interface CompactGame extends AddonIdentity {
+  id: string;
+  platform?: "ps4" | "ps5";
+  title: string;
+  genre?: string | null;
+  tagline?: string | null;
+  description?: string | null;
+  publisher?: string | null;
+  cover: string;
+  hero: string;
+  coverFallback?: string | null;
+  heroFallback?: string | null;
+  artworkLayout: "wide" | "ambient";
+  releaseDate?: string | null;
+  addedAt?: string | null;
+  newOnOrbitRank?: number | null;
+  tags?: string[];
+  insights?: {
+    metacritic?: Partial<NonNullable<import("./insights").GameInsights["metacritic"]>> & { score: number };
+    howLongToBeat?: Partial<NonNullable<import("./insights").GameInsights["howLongToBeat"]>>;
+  };
+  addonCount?: number;
+  releases: CompactRelease[];
+}
+export interface CompactCatalogResponse {
+  revision: number;
+  totalGames: number;
+  games: CompactGame[];
+}
+export interface BootstrapResponse {
+  system: System;
+  sources: SourceSettings;
+  session?: { address: string; token: string; pairCode: string };
+  downloads?: Job[];
+  storage?: Storage[];
+  favorites?: string[];
+  filters?: import("./browse").SavedFilter[];
+  browser?: BrowserSession;
 }
 export type SourceId = "vikingfile" | "archive" | "akirabox" | "datanodes" | "1fichier";
 export interface SourceSettings {

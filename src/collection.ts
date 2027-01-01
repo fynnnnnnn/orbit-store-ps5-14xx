@@ -135,6 +135,126 @@ export function inLibrary(game: Game, games: LibraryGame[]): boolean {
       games.some((g) => g.titleId === release.titleId && g.platform === gamePlatform(release) && (g.onDrive || g.installed)),
   );
 }
+function releaseStateIndexed(
+  release: Release,
+  releaseJobs: Job[] | undefined,
+  titleLibrary: LibraryGame[] | undefined,
+): CollectionState | undefined {
+  let job: Job | undefined;
+  if (releaseJobs) {
+    for (const j of releaseJobs) {
+      if (
+        j.releaseId === release.id &&
+        j.titleId === release.titleId &&
+        j.format === release.format &&
+        j.filename === release.filename &&
+        j.total === release.sizeBytes &&
+        j.status !== "cancelled" &&
+        (!job || rank[j.status] < rank[job.status])
+      )
+        job = j;
+    }
+  }
+  if (job && job.status !== "complete")
+    return { label: labels[job.status], kind: "download", job };
+  if (!release.addonId && titleLibrary?.length) {
+    const exact = titleLibrary.find(
+      (g) =>
+        g.onDrive &&
+        g.format === release.format &&
+        !release.version &&
+        g.path.split("/").pop() === release.filename &&
+        (g.sizeBytes === null || g.sizeBytes === release.sizeBytes),
+    );
+    if (exact)
+      return {
+        label: /* i18n */ "In Library",
+        kind: "library",
+        libraryGame: exact,
+      };
+    if (job) return { label: /* i18n */ "Downloaded", kind: "download", job };
+    return {
+      label: /* i18n */ "Related copy in Library",
+      kind: "related",
+      libraryGame: titleLibrary[0],
+    };
+  }
+  if (job) return { label: /* i18n */ "Downloaded", kind: "download", job };
+}
+
+export function buildCollectionStates(
+  games: Game[],
+  jobs: Job[],
+  library: LibraryGame[],
+): Map<string, CollectionState | undefined> {
+  const result = new Map<string, CollectionState | undefined>();
+  if (!jobs.length && !library.length) return result;
+  const jobsByRelease = new Map<string, Job[]>();
+  for (const job of jobs) {
+    if (job.status === "cancelled") continue;
+    let list = jobsByRelease.get(job.releaseId);
+    if (!list) {
+      list = [];
+      jobsByRelease.set(job.releaseId, list);
+    }
+    list.push(job);
+  }
+  const libByTitle = new Map<string, LibraryGame[]>();
+  for (const item of library) {
+    if (!item.onDrive && !item.installed) continue;
+    const key = `${item.titleId}\n${item.platform}`;
+    let list = libByTitle.get(key);
+    if (!list) {
+      list = [];
+      libByTitle.set(key, list);
+    }
+    list.push(item);
+  }
+  if (!jobsByRelease.size && !libByTitle.size) return result;
+  for (const game of games) {
+    let activeJob: CollectionState | undefined;
+    let exactLib: CollectionState | undefined;
+    let doneJob: CollectionState | undefined;
+    let firstState: CollectionState | undefined;
+    for (const r of game.releases) {
+      const rJobs = jobsByRelease.get(r.id);
+      const rLib = r.addonId || !libByTitle.size ? undefined : libByTitle.get(`${r.titleId}\n${gamePlatform(r)}`);
+      if (!rJobs && !rLib) continue;
+      const state = releaseStateIndexed(r, rJobs, rLib);
+      if (!state) continue;
+      if (!firstState) firstState = state;
+      if (state.job && state.job.status !== "complete") {
+        activeJob = state;
+        break;
+      }
+      if (!exactLib && state.kind === "library") exactLib = state;
+      if (!doneJob && state.kind === "download") doneJob = state;
+    }
+    const chosen = activeJob || exactLib || doneJob || firstState;
+    if (chosen) result.set(game.id, chosen);
+  }
+  return result;
+}
+
+export function buildInstalledSet(games: Game[], library: LibraryGame[]): Set<string> {
+  const installed = new Set<string>();
+  if (!library.length) return installed;
+  const present = new Set<string>();
+  for (const g of library) {
+    if (g.onDrive || g.installed) present.add(`${g.titleId}\n${g.platform}`);
+  }
+  if (!present.size) return installed;
+  for (const game of games) {
+    for (const r of game.releases) {
+      if (!r.addonId && present.has(`${r.titleId}\n${gamePlatform(r)}`)) {
+        installed.add(game.id);
+        break;
+      }
+    }
+  }
+  return installed;
+}
+
 export function gameState(
   game: Game,
   jobs: Job[],
