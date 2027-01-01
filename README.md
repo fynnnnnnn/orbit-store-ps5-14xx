@@ -74,8 +74,8 @@ Every release on the [Releases page](https://github.com/fynnnnnnn/orbit-store-ps
 
 | Firmware | Status | Notes |
 |---|---|---|
-| **14.40** | ✅ Tested | Launch, Media-tab tile registration, UI, downloads and installation verified on a retail PS5 14.40 |
-| **14.00, 14.10, 14.20, 14.22, 14.23, 14.42** | 🟡 Untested, likely to work | Covered by the same SDK kernel table and dynamic tile fallback |
+| **14.00, 14.40** | ✅ Tested | Launch, Media-tab tile registration, UI, downloads and installation verified on a retail PS5 |
+| **14.10, 14.20, 14.22, 14.23, 14.42** | 🟡 Untested, likely to work | Covered by the same SDK kernel table and dynamic tile fallback |
 | Below 14.00 (`1.00` – `13.60`) | ℹ️ Use upstream | The original [saawant12/orbit-store-ps5](https://github.com/saawant12/orbit-store-ps5) release already supports these firmwares (this build may also work if you want the `S0niSucks` catalogue feed) |
 
 **Save your game before the first start.**
