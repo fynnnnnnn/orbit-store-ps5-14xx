@@ -44,8 +44,13 @@ void diagnostics_begin(void) {
     }
     (void)fsync(trace_fd);
 }
+static bool trace_durable(const Event *e) {
+    return !strcmp(e->phase, "startup") || !strcmp(e->phase, "ready") ||
+           !strcmp(e->phase, "shutdown") || !strcmp(e->status, "error") || e->result < 0;
+}
 static void trace_write(const Event *e) {
     if (trace_fd < 0 || !trace_path_safe("startup-status.json")) return;
+    const bool durable = trace_durable(e);
     const char *temp = ".startup-status.tmp";
     /* Recover only our bounded regular temporary file, never follow a link. */
     if (!trace_path_safe(temp)) return;
@@ -64,11 +69,11 @@ static void trace_write(const Event *e) {
         if (count <= 0) ok = false;
         else sent += (size_t)count;
     }
-    if (ok && fsync(fd)) ok = false;
+    if (ok && durable && fsync(fd)) ok = false;
     if (close(fd)) ok = false;
-    if (ok && !renameat(trace_fd, temp, trace_fd, "startup-status.json"))
-        (void)fsync(trace_fd);
-    else (void)unlinkat(trace_fd, temp, 0);
+    if (ok && !renameat(trace_fd, temp, trace_fd, "startup-status.json")) {
+        if (durable) (void)fsync(trace_fd);
+    } else (void)unlinkat(trace_fd, temp, 0);
     /* Logging is best effort: never make the download state unhealthy. */
 }
 static const char *allowed(const char *value, const char *const *options, size_t count) {
@@ -100,7 +105,7 @@ static Event job_event(const Job *j) {
     if (!j) return e;
     for (size_t i = 0; i < orbit.job_count; i++)
         if (j == &orbit.jobs[i]) e.download = (unsigned)i + 1;
-    e.provider = ALLOWED(j->release.source, "archive", "vikingfile", "akirabox", "datanodes", "1fichier");
+    e.provider = ALLOWED(j->release.source, "archive", "vikingfile", "akirabox", "datanodes", "1fichier", "link", "homebrew");
     e.status = ALLOWED(j->status, "queued", "downloading", "verifying", "waiting-extraction", "inspecting", "extracting", "retrying", "paused", "cancelled", "complete", "error");
     e.reason = reason(j->error);
     e.attempts = j->attempts;
@@ -113,7 +118,7 @@ static Event job_event(const Job *j) {
 void diagnostics_event_locked(const char *phase, const Job *j, long http_status, int curl_code) {
     Event e = job_event(j);
     if (!started) started = e.at;
-    e.phase = ALLOWED(phase, "startup", "catalogue-cache", "https", "saved-state", "process-identity", "pairing", "firmware", "listener", "listener-recovery", "download-worker", "launcher", "integrations", "catalogue", "updates", "kraken", "library", "browser", "tv-app", "artwork", "notification", "ready", "shutdown", "browser-modules", "browser-user-service", "browser-launch", "browser-user-cleanup", "browser-native-identity", "browser-native-identity-cleanup", "browser-native-return", "queued", "pause", "resume", "retry", "cancel", "transfer-start", "transfer-end", "extract-start", "drive-recognised");
+    e.phase = ALLOWED(phase, "startup", "catalogue-cache", "https", "saved-state", "process-identity", "pairing", "firmware", "listener", "listener-recovery", "download-worker", "launcher", "integrations", "catalogue", "updates", "kraken", "library", "browser", "tv-app", "artwork", "notification", "ready", "shutdown", "packages", "zero-link", "sync-warning", "sync-error", "browser-modules", "browser-user-service", "browser-launch", "browser-user-cleanup", "browser-native-identity", "browser-native-identity-cleanup", "browser-native-return", "queued", "pause", "resume", "retry", "cancel", "transfer-start", "transfer-end", "extract-start", "drive-recognised");
     e.http_status = http_status >= 100 && http_status <= 599 ? http_status : 0;
     e.curl_code = curl_code >= 0 && curl_code <= 999 ? curl_code : 0;
     events[event_next] = e;
@@ -168,7 +173,7 @@ cJSON *diagnostics_snapshot(void) {
     cJSON_AddNumberToObject(o, "catalogueRevision", orbit.catalog_revision);
     cJSON *launcher = cJSON_AddObjectToObject(o, "launcher");
     cJSON_AddStringToObject(launcher, "status", ALLOWED(orbit.launcher_status, "ready", "error", "checking", "not-included"));
-    cJSON_AddStringToObject(launcher, "method", ALLOWED(orbit.launcher_registration_method, "title-directory", "unavailable", "not-needed"));
+    cJSON_AddStringToObject(launcher, "method", ALLOWED(orbit.launcher_registration_method, "title-directory", "install-all", "unavailable", "not-needed"));
     cJSON_AddBoolToObject(launcher, "hasError", !!*orbit.launcher_error);
     cJSON_AddItemToObject(o, "browser", browser_diagnostics_locked());
     cJSON *downloads = cJSON_AddArrayToObject(o, "downloads");

@@ -168,7 +168,7 @@ static bool background_busy(void) {
     status = files_status();
     const cJSON *op = cJSON_GetObjectItemCaseSensitive(status, "operation");
     const char *s = json_text(op, "state");
-    if (*s && strcmp(s, "complete") && strcmp(s, "cancelled")) busy = true;
+    if (*s && strcmp(s, "complete") && strcmp(s, "cancelled") && strcmp(s, "failed")) busy = true;
     cJSON_Delete(status);
     status = updates_status();
     if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(status, "busy"))) busy = true;
@@ -184,6 +184,7 @@ static bool background_busy(void) {
 void power_tick(void) {
     if (!power_available() || orbit_is_stopping()) return;
     pthread_mutex_lock(&orbit.mutex);
+    if (!orbit.shutdown_when_done || orbit.stop || requested) { pthread_mutex_unlock(&orbit.mutex); return; }
     uint64_t before = request_epoch;
     pthread_mutex_unlock(&orbit.mutex);
     bool busy = background_busy(), announce = false;

@@ -7,7 +7,27 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <time.h>
 #include <unistd.h>
+#define STORAGE_CACHE_NS (2500LL * 1000000LL) /* 2.5 seconds */
+static pthread_mutex_t cache_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct {
+    bool valid;
+    int64_t fetched_ns;
+    char desktop_storage[512];
+    Storage items[ORBIT_MAX_STORAGE];
+    size_t count;
+} storage_cache;
+static int64_t storage_monotonic_ns(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts)) return 0;
+    return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
+void storage_cache_invalidate(void) {
+    pthread_mutex_lock(&cache_lock);
+    storage_cache.valid = false;
+    pthread_mutex_unlock(&cache_lock);
+}
 /* Use the same directory operations as downloads. access() can disagree with
  * actual I/O under console credentials; it must not hide an otherwise usable
  * internal or M.2 drive. Creation/writes are checked only on download actions. */
@@ -107,13 +127,48 @@ static size_t enumerate(Storage *out, cJSON *report) {
         n++;
     return n;
 }
+static size_t storage_list_live(Storage *out) {
+    size_t n = enumerate(out, NULL);
+    int64_t now = storage_monotonic_ns();
+    pthread_mutex_lock(&cache_lock);
+    storage_cache.valid = true;
+    storage_cache.fetched_ns = now;
+    copy_text(storage_cache.desktop_storage, sizeof storage_cache.desktop_storage, orbit.desktop_storage);
+    storage_cache.count = n;
+    if (n) memcpy(storage_cache.items, out, n * sizeof *out);
+    pthread_mutex_unlock(&cache_lock);
+    return n;
+}
 size_t storage_list(Storage *out) {
-    return enumerate(out, NULL);
+#ifdef ORBIT_TEST
+    if (getenv("ORBIT_TEST_STORAGE_FREE_BYTES"))
+        return enumerate(out, NULL);
+#endif
+    int64_t now = storage_monotonic_ns();
+    pthread_mutex_lock(&cache_lock);
+    if (storage_cache.valid && now >= storage_cache.fetched_ns &&
+        now - storage_cache.fetched_ns < STORAGE_CACHE_NS &&
+        !strcmp(storage_cache.desktop_storage, orbit.desktop_storage)) {
+        size_t n = storage_cache.count;
+        if (n) memcpy(out, storage_cache.items, n * sizeof *out);
+        pthread_mutex_unlock(&cache_lock);
+        return n;
+    }
+    pthread_mutex_unlock(&cache_lock);
+    return storage_list_live(out);
 }
 cJSON *storage_diagnostics(void) {
     Storage out[ORBIT_MAX_STORAGE];
     cJSON *report = cJSON_CreateArray();
-    enumerate(out, report);
+    size_t n = enumerate(out, report);
+    int64_t now = storage_monotonic_ns();
+    pthread_mutex_lock(&cache_lock);
+    storage_cache.valid = true;
+    storage_cache.fetched_ns = now;
+    copy_text(storage_cache.desktop_storage, sizeof storage_cache.desktop_storage, orbit.desktop_storage);
+    storage_cache.count = n;
+    if (n) memcpy(storage_cache.items, out, n * sizeof *out);
+    pthread_mutex_unlock(&cache_lock);
     return report;
 }
 /* The drive new downloads start with ("" lets clients choose: the first external drive). Creating
@@ -124,6 +179,13 @@ int storage_prefer(const char *id, char *error, size_t cap) {
         size_t n = storage_list(s), i = 0;
         while (i < n && strcmp(s[i].id, id))
             i++;
+        if (i == n) {
+            /* Re-probe live before refusing in case a drive was just connected. */
+            n = storage_list_live(s);
+            i = 0;
+            while (i < n && strcmp(s[i].id, id))
+                i++;
+        }
         if (i == n) {
             copy_text(error, cap, "Selected storage is not connected or writable.");
             return 409;
@@ -250,38 +312,76 @@ static bool partial_matches(int root, const Job *j, dev_t device) {
     return S_ISREG(st.st_mode) && st.st_nlink == 1 && st.st_dev == device &&
            st.st_size > 0 && st.st_size >= j->received;
 }
-/* With the queue locked, for a job whose drive does not match: is the drive at
- * its path the same one, remounted with new device numbers? Its mark must match,
- * if the job has one. File integrity is checked separately by the transfer:
- * a filesystem repair can shorten/remove a partial without changing the drive.
- * Legacy unmarked jobs still require their partial as evidence. A different
- * marked drive at the same path stays refused. */
-bool storage_rebind_locked(Job *j) {
-    if (storage_matches(j)) return true;
-    if (!known_root(j)) return false;
+/* Probe one candidate mount point to see if it holds the job's drive. */
+static bool probe_rebind_candidate(const Job *j, const char *storage_id, const char *candidate_root,
+                                   bool require_mark, dev_t *out_dev, ino_t *out_ino) {
     struct stat st, opened, parent;
-    if (lstat(j->root, &st) || !S_ISDIR(st.st_mode)) return false;
-    if (!orbit.desktop && strcmp(j->storage_id, "internal") &&
+    if (lstat(candidate_root, &st) || !S_ISDIR(st.st_mode)) return false;
+    if (!orbit.desktop && strcmp(storage_id, "internal") &&
         (stat("/mnt", &parent) || st.st_dev == parent.st_dev))
         return false;
-    int root = open(j->root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    int root = open(candidate_root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
     if (root < 0) return false;
     char mark[33];
     bool same = !fstat(root, &opened) && S_ISDIR(opened.st_mode) && opened.st_dev == st.st_dev &&
                 opened.st_ino == st.st_ino && !inspect_destination(root, st.st_dev) &&
-                (j->drive_mark[0] ? (read_mark(root, mark) && !strcmp(mark, j->drive_mark))
-                                  : partial_matches(root, j, st.st_dev));
+                ((require_mark || j->drive_mark[0])
+                     ? (j->drive_mark[0] && read_mark(root, mark) && !strcmp(mark, j->drive_mark))
+                     : partial_matches(root, j, st.st_dev));
     close(root);
     if (!same) return false;
-    dev_t device = j->device;
-    ino_t inode = j->inode;
-    j->device = st.st_dev;
-    j->inode = st.st_ino;
+    *out_dev = st.st_dev;
+    *out_ino = st.st_ino;
+    return true;
+}
+/* With the queue locked, for a job whose drive does not match: is the drive at
+ * its path the same one, remounted with new device numbers, or a USB drive moved
+ * to another PS5 USB port with its matching .orbit-drive mark? File integrity is
+ * checked separately by the transfer: a filesystem repair can shorten/remove a
+ * partial without changing the drive. Legacy unmarked jobs still require their
+ * partial at the original path. A different marked drive stays refused. */
+bool storage_rebind_locked(Job *j) {
+    if (storage_matches(j)) return true;
+    if (!known_root(j)) return false;
+    dev_t new_dev = 0;
+    ino_t new_ino = 0;
+    char new_id[sizeof j->storage_id];
+    char new_root[sizeof j->root];
+    copy_text(new_id, sizeof new_id, j->storage_id);
+    copy_text(new_root, sizeof new_root, j->root);
+    bool matched = probe_rebind_candidate(j, j->storage_id, j->root, false, &new_dev, &new_ino);
+    if (!matched && !orbit.desktop && !strncmp(j->storage_id, "usb", 3) && j->drive_mark[0]) {
+        for (int i = 0; i < 8 && !matched; i++) {
+            char cand_id[24], cand_root[64];
+            snprintf(cand_id, sizeof cand_id, "usb%d", i);
+            if (!strcmp(cand_id, j->storage_id)) continue;
+            snprintf(cand_root, sizeof cand_root, "/mnt/usb%d", i);
+            if (probe_rebind_candidate(j, cand_id, cand_root, true, &new_dev, &new_ino)) {
+                copy_text(new_id, sizeof new_id, cand_id);
+                copy_text(new_root, sizeof new_root, cand_root);
+                matched = true;
+            }
+        }
+    }
+    if (!matched) return false;
+    dev_t old_dev = j->device;
+    ino_t old_ino = j->inode;
+    char old_id[sizeof j->storage_id];
+    char old_root[sizeof j->root];
+    copy_text(old_id, sizeof old_id, j->storage_id);
+    copy_text(old_root, sizeof old_root, j->root);
+    copy_text(j->storage_id, sizeof j->storage_id, new_id);
+    copy_text(j->root, sizeof j->root, new_root);
+    j->device = new_dev;
+    j->inode = new_ino;
     if (!storage_matches(j) || state_save_locked()) {
-        j->device = device;
-        j->inode = inode;
+        copy_text(j->storage_id, sizeof j->storage_id, old_id);
+        copy_text(j->root, sizeof j->root, old_root);
+        j->device = old_dev;
+        j->inode = old_ino;
         return false;
     }
+    storage_cache_invalidate();
     diagnostics_event_locked("drive-recognised", j, 0, 0);
     if (storage_mark_locked(j)) (void)state_save_locked();
     return true;

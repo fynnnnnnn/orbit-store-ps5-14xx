@@ -7,6 +7,8 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
+#include <openssl/evp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,6 +18,7 @@
 #define SAVED_NAME "orbit_store.elf"
 #define ORBIT_DIR "/data/orbit-store"
 #define SAVED ORBIT_DIR "/" SAVED_NAME
+#define STAMPS ORBIT_DIR "/copy-stamps.json"
 #define PLDMGR_DIR "/data/pldmgr"
 #define PLDMGR_COPY PLDMGR_DIR "/payloads/orbit_store/" SAVED_NAME
 #define PLDMGR_LIST PLDMGR_DIR "/autoload.txt"
@@ -26,6 +29,14 @@
 #define MAX_LIST_BYTES (64 * 1024)
 #define MAX_IMAGE_BYTES (64 * 1024 * 1024)
 typedef char Path[1100];
+static pthread_mutex_t autoboot_mutex = PTHREAD_MUTEX_INITIALIZER;
+static struct {
+    pthread_mutex_t lock;
+    pthread_t thread;
+    bool started;
+    const unsigned char *image;
+    size_t length;
+} async_sync = {.lock = PTHREAD_MUTEX_INITIALIZER};
 
 static void at(char *out, const char *path) {
     snprintf(out, sizeof(Path), "%s%s", orbit.system_root, path);
@@ -133,6 +144,103 @@ static int ensure_copy(const char *path, const unsigned char *data, size_t lengt
         return same > 0 ? 0 : -1;
     return write_atomic(path, data, length, mode) ? -1 : 1;
 }
+static int64_t stat_mtime_nsec(const struct stat *st) {
+#ifdef __APPLE__
+    return (int64_t)st->st_mtimespec.tv_nsec;
+#else
+    return (int64_t)st->st_mtim.tv_nsec;
+#endif
+}
+static bool sha256_hex(const unsigned char *data, size_t length, char out[65]) {
+    unsigned char hash[32];
+    unsigned n = 0;
+    out[0] = 0;
+    if (EVP_Digest(data, length, hash, &n, EVP_sha256(), NULL) != 1 || n != 32)
+        return false;
+    for (size_t i = 0; i < 32; i++)
+        snprintf(out + 2 * i, 3, "%02x", hash[i]);
+    return true;
+}
+static cJSON *stamps_load(void) {
+    Path p;
+    at(p, STAMPS);
+    unsigned char *raw = NULL;
+    size_t len = 0;
+    cJSON *root = NULL;
+    if (!read_regular_file(p, MAX_LIST_BYTES, &raw, &len)) {
+        root = cJSON_ParseWithLengthOpts((const char *)raw, len + 1, NULL, true);
+        free(raw);
+    }
+    if (!cJSON_IsObject(root) || json_int(root, "schema") != 1 ||
+        !cJSON_IsObject(cJSON_GetObjectItemCaseSensitive(root, "files"))) {
+        cJSON_Delete(root);
+        root = cJSON_CreateObject();
+        if (root) {
+            cJSON_AddNumberToObject(root, "schema", 1);
+            cJSON_AddObjectToObject(root, "files");
+        }
+    }
+    return root;
+}
+static void stamps_save(const cJSON *stamps) {
+    if (!stamps) return;
+    char *text = cJSON_PrintUnformatted(stamps);
+    if (!text) return;
+    Path p;
+    at(p, STAMPS);
+    (void)write_atomic(p, (const unsigned char *)text, strlen(text), 0600);
+    free(text);
+}
+static bool stamp_matches_stat(const cJSON *stamps, const char *path, const struct stat *st,
+                               size_t length, const char *sha) {
+    if (!stamps || !sha || !*sha || !S_ISREG(st->st_mode) || (uint64_t)st->st_size != length)
+        return false;
+    const cJSON *files = cJSON_GetObjectItemCaseSensitive(stamps, "files");
+    const cJSON *entry = cJSON_GetObjectItemCaseSensitive(files, shown(path));
+    if (!cJSON_IsObject(entry)) return false;
+    if (strcmp(json_text(entry, "sha256"), sha)) return false;
+    char dev_s[32], ino_s[32];
+    snprintf(dev_s, sizeof dev_s, "%" PRIu64, (uint64_t)st->st_dev);
+    snprintf(ino_s, sizeof ino_s, "%" PRIu64, (uint64_t)st->st_ino);
+    return !strcmp(json_text(entry, "dev"), dev_s) &&
+           !strcmp(json_text(entry, "ino"), ino_s) &&
+           json_int(entry, "size") == (int64_t)st->st_size &&
+           json_int(entry, "mtime") == (int64_t)st->st_mtime &&
+           json_int(entry, "mtimeNsec") == stat_mtime_nsec(st);
+}
+static void stamp_record(cJSON *stamps, const char *path, const char *sha, bool *dirty) {
+    if (!stamps || !sha || !*sha) return;
+    struct stat st;
+    if (lstat(path, &st) || !S_ISREG(st.st_mode)) return;
+    cJSON *files = cJSON_GetObjectItemCaseSensitive(stamps, "files");
+    if (!cJSON_IsObject(files)) return;
+    cJSON *entry = cJSON_CreateObject();
+    if (!entry) return;
+    char dev_s[32], ino_s[32];
+    snprintf(dev_s, sizeof dev_s, "%" PRIu64, (uint64_t)st.st_dev);
+    snprintf(ino_s, sizeof ino_s, "%" PRIu64, (uint64_t)st.st_ino);
+    cJSON_AddStringToObject(entry, "sha256", sha);
+    cJSON_AddNumberToObject(entry, "size", (double)st.st_size);
+    cJSON_AddNumberToObject(entry, "mtime", (double)st.st_mtime);
+    cJSON_AddNumberToObject(entry, "mtimeNsec", (double)stat_mtime_nsec(&st));
+    cJSON_AddStringToObject(entry, "dev", dev_s);
+    cJSON_AddStringToObject(entry, "ino", ino_s);
+    cJSON_DeleteItemFromObjectCaseSensitive(files, shown(path));
+    cJSON_AddItemToObject(files, shown(path), entry);
+    if (dirty) *dirty = true;
+}
+/* Fast-path large ELF copies via lstat + saved SHA-256 stamp to avoid reading
+ * 31+ MiB per copy on every boot. Falls back to byte-for-byte check on mismatch. */
+static int ensure_copy_stamped(const char *path, const unsigned char *data, size_t length,
+                               mode_t mode, const char *sha, cJSON *stamps, bool *dirty) {
+    struct stat st;
+    if (sha && *sha && stamps && !lstat(path, &st) &&
+        stamp_matches_stat(stamps, path, &st, length, sha))
+        return 0;
+    int rc = ensure_copy(path, data, length, mode);
+    if (rc >= 0) stamp_record(stamps, path, sha, dirty);
+    return rc;
+}
 static int saved_image(unsigned char **data, size_t *length) {
     Path p;
     at(p, SAVED);
@@ -149,17 +257,25 @@ int autoboot_saved_image(unsigned char **data, size_t *length) {
     return saved_image(data, length);
 }
 static int lock_settings(void) {
+    pthread_mutex_lock(&autoboot_mutex);
     Path p;
     at(p, ORBIT_DIR);
-    if (ensure_dir(p))
+    if (ensure_dir(p)) {
+        pthread_mutex_unlock(&autoboot_mutex);
         return -1;
+    }
     at(p, ORBIT_DIR "/autoboot.lock");
     int fd = open(p, O_WRONLY | O_CREAT | O_NOFOLLOW, 0600);
     if (fd >= 0 && flock(fd, LOCK_EX)) {
         close(fd);
         fd = -1;
     }
+    if (fd < 0) pthread_mutex_unlock(&autoboot_mutex);
     return fd;
+}
+static void unlock_settings(int fd) {
+    if (fd >= 0) close(fd);
+    pthread_mutex_unlock(&autoboot_mutex);
 }
 
 typedef struct { bool payload_manager, homebrew_launcher; } Integrations;
@@ -206,6 +322,8 @@ static void trim(const char **s, size_t *n) {
 }
 static bool orbit_line(const char *s, size_t n) {
     trim(&s, &n);
+    if (!n || strchr("!#@", *s))
+        return false;
     size_t k = strlen(SAVED_NAME);
     return n >= k && !memcmp(s + n - k, SAVED_NAME, k) && (n == k || s[n - k - 1] == '/');
 }
@@ -336,7 +454,8 @@ static void beside(char *out, const char *list) {
     snprintf(out, sizeof(Path), "%.*s/" SAVED_NAME, (int)(strrchr(list, '/') - list), list);
 }
 
-static int list_in_payload_manager(const unsigned char *elf, size_t n, const char *version) {
+static int list_in_payload_manager(const unsigned char *elf, size_t n, const char *version,
+                                   const char *sha, cJSON *stamps, bool *dirty) {
     Path p;
     at(p, PLDMGR_DIR "/payloads");
     if (ensure_dir(p))
@@ -345,7 +464,7 @@ static int list_in_payload_manager(const unsigned char *elf, size_t n, const cha
     if (ensure_dir(p))
         return -1;
     at(p, PLDMGR_COPY);
-    if (ensure_copy(p, elf, n, 0755) < 0)
+    if (ensure_copy_stamped(p, elf, n, 0755, sha, stamps, dirty) < 0)
         return -1;
     /* Preserve import/source fields while keeping the displayed version current. */
     at(p, PLDMGR_COPY ".json");
@@ -381,7 +500,8 @@ static int list_in_payload_manager(const unsigned char *elf, size_t n, const cha
     free(text);
     return rc < 0 ? -1 : 0;
 }
-static int list_in_homebrew_launcher(const unsigned char *elf, size_t n) {
+static int list_in_homebrew_launcher(const unsigned char *elf, size_t n,
+                                     const char *sha, cJSON *stamps, bool *dirty) {
     Path p;
     at(p, HOMEBREW_APP);
     if (ensure_dir(p))
@@ -390,13 +510,14 @@ static int list_in_homebrew_launcher(const unsigned char *elf, size_t n) {
     if (ensure_dir(p))
         return -1;
     at(p, HOMEBREW_APP "/eboot.elf");
-    if (ensure_copy(p, elf, n, 0755) < 0)
+    if (ensure_copy_stamped(p, elf, n, 0755, sha, stamps, dirty) < 0)
         return -1;
     at(p, HOMEBREW_APP "/sce_sys/icon0.png");
     return ensure_copy(p, launcher_icon, sizeof launcher_icon, 0644) < 0 ? -1 : 0;
 }
 /* Keeps every copy Orbit placed for a payload manager identical to the saved runtime. */
-static int refresh_copies(const unsigned char *elf, size_t n, const char *version) {
+static int refresh_copies(const unsigned char *elf, size_t n, const char *version,
+                          const char *sha, cJSON *stamps, bool *dirty) {
     Integrations settings;
     if (integrations_read(&settings)) {
         puts("Orbit: manager preferences could not be read; external copies are unchanged.");
@@ -405,12 +526,12 @@ static int refresh_copies(const unsigned char *elf, size_t n, const char *versio
     int failed = 0;
     Path p;
     at(p, PLDMGR_DIR);
-    if (settings.payload_manager && is_dir(p) && list_in_payload_manager(elf, n, version)) {
+    if (settings.payload_manager && is_dir(p) && list_in_payload_manager(elf, n, version, sha, stamps, dirty)) {
         failed = 1;
         printf("Orbit auto-start: could not list Orbit in Payload Manager.\n");
     }
     at(p, HOMEBREW_DIR);
-    if (settings.homebrew_launcher && is_dir(p) && list_in_homebrew_launcher(elf, n)) {
+    if (settings.homebrew_launcher && is_dir(p) && list_in_homebrew_launcher(elf, n, sha, stamps, dirty)) {
         failed = 1;
         printf("Orbit auto-start: could not list Orbit in Homebrew Launcher.\n");
     }
@@ -422,7 +543,7 @@ static int refresh_copies(const unsigned char *elf, size_t n, const char *versio
         if (read_list(lists[i], &present, &others) || !present)
             continue;
         beside(p, lists[i]);
-        if (ensure_copy(p, elf, n, 0755) < 0) {
+        if (ensure_copy_stamped(p, elf, n, 0755, sha, stamps, dirty) < 0) {
             failed = 1;
             printf("Orbit auto-start: could not update %s\n", shown(p));
         }
@@ -450,11 +571,15 @@ int autoboot_install(const unsigned char *image, size_t length, const char *vers
         puts("Orbit auto-start: start-up settings cannot be locked.");
         return -1;
     }
+    cJSON *stamps = stamps_load();
+    bool stamps_dirty = false;
+    char sha[65] = "";
     int updated = 0;
     if (image) {
+        (void)sha256_hex(image, length, sha);
         Path p;
         at(p, SAVED);
-        updated = ensure_copy(p, image, length, 0755);
+        updated = ensure_copy_stamped(p, image, length, 0755, sha, stamps, &stamps_dirty);
         if (updated < 0)
             puts("Orbit auto-start: cannot save " SAVED ".");
     }
@@ -464,18 +589,31 @@ int autoboot_install(const unsigned char *image, size_t length, const char *vers
         if (ensure_copy(p, (const unsigned char *)version, strlen(version), 0600) < 0)
             updated = -1;
     }
-    unsigned char *elf;
-    size_t n;
     char saved_version[64];
-    autoboot_saved_version(saved_version, sizeof saved_version);
-    if (!saved_image(&elf, &n)) {
-        if (refresh_copies(elf, n, saved_version))
+    if (image && version && updated >= 0)
+        copy_text(saved_version, sizeof saved_version, version);
+    else
+        autoboot_saved_version(saved_version, sizeof saved_version);
+    if (image && updated >= 0 && length >= 4 && !memcmp(image, "\177ELF", 4)) {
+        /* Reuse the already-verified in-memory runtime buffer instead of re-reading 31 MiB. */
+        if (refresh_copies(image, length, saved_version, sha, stamps, &stamps_dirty))
             updated = -1;
-        free(elf);
     } else {
-        updated = -1;
+        unsigned char *elf = NULL;
+        size_t n = 0;
+        if (!saved_image(&elf, &n)) {
+            char saved_sha[65] = "";
+            (void)sha256_hex(elf, n, saved_sha);
+            if (refresh_copies(elf, n, saved_version, saved_sha, stamps, &stamps_dirty))
+                updated = -1;
+            free(elf);
+        } else {
+            updated = -1;
+        }
     }
-    close(lock);
+    if (stamps_dirty) stamps_save(stamps);
+    cJSON_Delete(stamps);
+    unlock_settings(lock);
     return updated;
 }
 
@@ -492,6 +630,42 @@ int autoboot_sync(const unsigned char *image, size_t length) {
         image = NULL;
     }
     return autoboot_install(image, length, image ? ORBIT_VERSION : NULL);
+}
+
+static void *autoboot_sync_worker(void *unused) {
+    (void)unused;
+    if (orbit_is_stopping()) return NULL;
+    int rc = autoboot_sync(async_sync.image, async_sync.length);
+    diagnostics_stage("integrations", rc < 0 ? "error" : "ok", rc);
+    return NULL;
+}
+
+int autoboot_sync_start(const unsigned char *image, size_t length) {
+    if (!orbit.autoboot) return 0;
+    pthread_mutex_lock(&async_sync.lock);
+    if (async_sync.started) {
+        pthread_mutex_unlock(&async_sync.lock);
+        return 0;
+    }
+    async_sync.image = image;
+    async_sync.length = length;
+    pthread_attr_t attr;
+    int rc = pthread_attr_init(&attr);
+    if (!rc) rc = pthread_attr_setstacksize(&attr, ORBIT_THREAD_STACK);
+    if (!rc) rc = pthread_create(&async_sync.thread, &attr, autoboot_sync_worker, NULL);
+    pthread_attr_destroy(&attr);
+    async_sync.started = rc == 0;
+    pthread_mutex_unlock(&async_sync.lock);
+    return rc ? -1 : 0;
+}
+
+void autoboot_sync_stop(void) {
+    pthread_mutex_lock(&async_sync.lock);
+    bool join = async_sync.started;
+    pthread_t thread = async_sync.thread;
+    async_sync.started = false;
+    pthread_mutex_unlock(&async_sync.lock);
+    if (join) pthread_join(thread, NULL);
 }
 
 cJSON *autoboot_status(void) {
@@ -576,16 +750,22 @@ int integration_set(const char *manager, bool enable, char *err, size_t cap) {
             copy_text(err, cap, "Could not save your choice. No manager files were changed.");
             code = 503;
         } else if (enable) {
-            char version[64];
+            char version[64], sha[65] = "";
             autoboot_saved_version(version, sizeof version);
-            if (pm ? list_in_payload_manager(elf, length, version) : list_in_homebrew_launcher(elf, length)) {
+            (void)sha256_hex(elf, length, sha);
+            cJSON *stamps = stamps_load();
+            bool stamps_dirty = false;
+            if (pm ? list_in_payload_manager(elf, length, version, sha, stamps, &stamps_dirty)
+                   : list_in_homebrew_launcher(elf, length, sha, stamps, &stamps_dirty)) {
                 copy_text(err, cap, "Your choice was saved, but Orbit could not finish adding its copy. Retry setup.");
                 code = 503;
             }
+            if (stamps_dirty) stamps_save(stamps);
+            cJSON_Delete(stamps);
         }
     }
     free(elf);
-    close(lock);
+    unlock_settings(lock);
     return code;
 }
 
@@ -624,10 +804,18 @@ int autoboot_set(const char *manager, bool enable, char *err, size_t cap) {
         } else if (enable && (integrations_read(&settings) || !settings.payload_manager)) {
             copy_text(err, cap, "Choose Add Orbit under Payload managers before enabling auto-start.");
             code = 409;
-        } else if ((enable && list_in_payload_manager(elf, n, NULL)) ||
-                   edit_list(p, enable, true, &others)) {
-            copy_text(err, cap, "Could not update Payload Manager's autoload list.");
-            code = 503;
+        } else {
+            cJSON *stamps = enable ? stamps_load() : NULL;
+            bool stamps_dirty = false;
+            char sha[65] = "";
+            if (enable) (void)sha256_hex(elf, n, sha);
+            if ((enable && list_in_payload_manager(elf, n, NULL, sha, stamps, &stamps_dirty)) ||
+                edit_list(p, enable, true, &others)) {
+                copy_text(err, cap, "Could not update Payload Manager's autoload list.");
+                code = 503;
+            }
+            if (stamps_dirty) stamps_save(stamps);
+            cJSON_Delete(stamps);
         }
     } else {
         Path lists[MAX_LISTS];
@@ -638,17 +826,23 @@ int autoboot_set(const char *manager, bool enable, char *err, size_t cap) {
                       "autoload.txt stops your autoloader from opening Payload Manager.");
             code = 409;
         }
+        cJSON *stamps = enable && count ? stamps_load() : NULL;
+        bool stamps_dirty = false;
+        char sha[65] = "";
+        if (enable && count) (void)sha256_hex(elf, n, sha);
         for (size_t i = 0; i < count && code == 200; i++) {
             beside(p, lists[i]);
-            if (enable ? ensure_copy(p, elf, n, 0755) < 0 || edit_list(lists[i], true, false, NULL)
+            if (enable ? ensure_copy_stamped(p, elf, n, 0755, sha, stamps, &stamps_dirty) < 0 || edit_list(lists[i], true, false, NULL)
                        : edit_list(lists[i], false, false, NULL)) {
                 snprintf(err, cap, "Could not update %s.", shown(lists[i]));
                 code = 503;
             } else if (!enable && have_saved && same_content(p, elf, n) == 1)
                 unlink(p);
         }
+        if (stamps_dirty) stamps_save(stamps);
+        cJSON_Delete(stamps);
     }
     free(elf);
-    close(lock);
+    unlock_settings(lock);
     return code;
 }
