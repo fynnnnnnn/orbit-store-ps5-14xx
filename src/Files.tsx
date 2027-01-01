@@ -36,9 +36,10 @@ export function Files({
   consoleBrowser: boolean;
 }) {
   const drive = drives.find((d) => d.id === files.storageId);
-  const [selected, setSelected] = useState<FileEntry | null>(null);
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [error, setError] = useState("");
-  const current = selected && files.entries.find((e) => e === selected);
+  const entryKey = (entry: FileEntry) => `${files.storageId}:${files.pathOf(entry)}`;
+  const current = selectedKey ? files.entries.find((e) => entryKey(e) === selectedKey) || null : null;
   // A hidden operation: one line that opens its dialog again.
   const activity = files.activity && !files.activityOpen && (
     <button onClick={files.showActivity}>{activityLine(files)}</button>
@@ -124,7 +125,7 @@ export function Files({
           {files.entries.map((entry) => (
             <div className="file-row" key={entry.name}>
             <button className="storage-game" onClick={() => entry.folder
-              ? files.open(files.storageId, files.pathOf(entry)) : setSelected(entry)}>
+              ? files.open(files.storageId, files.pathOf(entry)) : setSelectedKey(entryKey(entry))}>
               <span>
                 <strong>{entry.name}</strong>
                 <small>{fileLine(files, entry)}</small>
@@ -133,7 +134,7 @@ export function Files({
               <span aria-hidden="true">›</span>
             </button>
             {entry.folder && <button className="file-row-more" aria-label={`${t("More")} · ${entry.name}`}
-              title={t("More")} aria-haspopup="dialog" onClick={() => setSelected(entry)}><Icon name="more" /></button>}
+              title={t("More")} aria-haspopup="dialog" onClick={() => setSelectedKey(entryKey(entry))}><Icon name="more" /></button>}
             </div>
           ))}
         </div>
@@ -148,7 +149,7 @@ export function Files({
         </p>
       )}
       {current && (
-        <Modal title={t("File details")} close={() => setSelected(null)} className="library-details">
+        <Modal title={t("File details")} close={() => setSelectedKey(null)} className="library-details">
           <p className="library-eyebrow">
             {fileTypeName(current)} · {placeName(drives.find((d) => d.id === files.storageId)?.label || "")}
           </p>
@@ -162,7 +163,7 @@ export function Files({
                 disabled={a.disabled}
                 onClick={() => {
                   a.run();
-                  if (a.key !== "measure") setSelected(null);
+                  if (a.key !== "measure") setSelectedKey(null);
                 }}
               >
                 {a.label}

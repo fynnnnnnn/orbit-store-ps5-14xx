@@ -72,18 +72,35 @@ export function AddLinks({
   const [error, setError] = useState("");
   const [sending, setSending] = useState(false);
   const alive = useRef(true);
-  useEffect(() => () => { alive.current = false; }, []);
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
   const checking = sending || status?.state === "checking";
   const links = parseLinks(text);
 
   // Follows the PS5's check of this batch until every link is added or refused.
   async function follow(batch: string) {
+    let misses = 0;
     while (alive.current) {
       await new Promise((resolve) => setTimeout(resolve, 700));
       if (!alive.current) return;
       const next = await api<LinksStatus>("/links").catch(() => null);
       if (!alive.current) return;
-      if (!next || next.id !== batch) continue;
+      if (!next) {
+        if (++misses >= 10) {
+          setError(t("Connection lost. Reconnecting to Orbit…"));
+          setStatus((current) => (current ? { ...current, state: "done" } : current));
+          return;
+        }
+        continue;
+      }
+      misses = 0;
+      if (next.id !== batch) {
+        setStatus((current) => (current ? { ...current, state: "done" } : current));
+        void refresh().catch(() => {});
+        return;
+      }
       setStatus(next);
       void refresh().catch(() => {});
       if (next.state !== "checking") return;

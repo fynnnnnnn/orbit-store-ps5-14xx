@@ -48,7 +48,7 @@ export function PowerSetting({
             seconds: String(power.seconds),
           })}
         </p>
-        <button autoFocus disabled={busy} onClick={() => void change(false)}>
+        <button autoFocus data-initial-focus disabled={busy} onClick={() => void change(false)}>
           {t("Cancel automatic shutdown")}
         </button>
         {error && <p role="alert">{t(error)}</p>}
@@ -99,7 +99,12 @@ export function PowerSetting({
             { value: "", label: t("All downloads") },
             ...jobs
               .filter(
-                (j) => j.status !== "cancelled" && !j.id.startsWith("zero-"),
+                (j) =>
+                  !j.id.startsWith("zero-") &&
+                  ((j.status !== "cancelled" &&
+                    j.status !== "complete" &&
+                    j.status !== "error") ||
+                    j.id === power.jobId),
               )
               .map((j) => ({ value: j.id, label: j.title || j.filename })),
           ]}

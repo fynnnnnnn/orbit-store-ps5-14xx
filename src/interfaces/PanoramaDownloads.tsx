@@ -8,7 +8,7 @@ import { InstallationSummary } from "../Installation";
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { bytes, formatLabel, type Game, type Job, type Storage, type System } from "../types";
 import { formatNumber, placeName, t, tn } from "../i18n";
-import { jobActions, progressOf, retryWait, statusLabels, timeLeft, type DownloadView, type JobAction, type JobCommand } from "../jobs";
+import { jobActions, progressOf, retryWait, statusLabels, timeLeft, verificationLabel, type DownloadView, type JobAction, type JobCommand } from "../jobs";
 import { Glyph, type GlyphName } from "./Glyph";
 import { PnGroup, PnTile } from "./PanoramaParts";
 import { firstEnabled, menuKeys } from "./menuKeys";
@@ -172,12 +172,12 @@ export function PanoramaDownloads({
           ? retryWait(Math.ceil(job.retryAt - Date.now() / 1000))
           : t("Waiting to retry…")
         : job.speed > 0
-          ? timeLeft(bytes(job.speed), (total - done) / job.speed)
+          ? timeLeft(bytes(job.speed), Math.max(0, total - done) / job.speed)
           : "";
     const percentText = formatNumber(percent / 100, { style: "percent", maximumFractionDigits: 0 });
     const sub =
       job.status === "complete"
-        ? [status, job.verification === "sha256" ? t("SHA-256 verified") : t("Size verified"), bytes(job.total)].join(" · ")
+        ? [status, t(verificationLabel(job.verification)), bytes(job.total)].join(" · ")
         : job.status === "error"
           ? [status, job.error && t(job.error)].filter(Boolean).join(" · ")
           : size === "large"
@@ -185,6 +185,7 @@ export function PanoramaDownloads({
             : [
                 status.toLowerCase(),
                 lost ? t("Reconnect this drive") : "",
+                job.sourceId === "homebrew" ? t("Homebrew") : "",
                 job.delivery === "torbox" ? t("via TorBox") : "",
                 job.deliveryPhase && ["queued", "downloading"].includes(job.status) ? t(job.deliveryPhase) : "",
                 done > 0 ? percentText : total > 0 ? bytes(total) : "",
@@ -200,11 +201,12 @@ export function PanoramaDownloads({
         tone={job.status === "error" ? "red" : undefined}
         art={job.status === "error" ? undefined : game?.hero || game?.cover}
         fallback={game?.heroFallback || game?.cover}
-        glyph={job.status === "error" ? "warn" : undefined}
+        glyph={job.status === "error" ? "warn" : !game && job.sourceId === "homebrew" ? "box" : undefined}
         kicker={
           focused && size === "large"
             ? [extracting ? t("Extracting") : status, release?.provider, release && formatLabel(release),
-                job.sourceId === "link" && (job.linkHost || t("Your link"))].filter(Boolean).join(" · ")
+                job.sourceId === "link" && (job.linkHost || t("Your link")),
+                job.sourceId === "homebrew" && t("Homebrew")].filter(Boolean).join(" · ")
             : undefined
         }
         title={title}

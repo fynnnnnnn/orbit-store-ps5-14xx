@@ -46,20 +46,37 @@ export function GameVerificationDialog({ storageId, path, close }: { storageId: 
   const [busy, setBusy] = useState(false);
   const id = useRef("");
   const started = useRef(false);
+  const finished = useRef(false);
+  const polling = useRef(false);
   const run = async (action: "verify" | "repair") => {
     setBusy(true); setError(""); setStatusError("");
+    finished.current = false;
     try {
       const result = await api<{ operation: FileOperation }>("/files/action", { action, storageId, path, ...(action === "repair" ? { preview: operation?.verification?.token } : {}) });
-      id.current = result.operation.id; setOperation(result.operation);
+      id.current = result.operation.id;
+      finished.current = ["complete", "failed", "cancelled"].includes(result.operation.state);
+      setOperation(result.operation);
     } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   };
   useEffect(() => { if (!started.current) { started.current = true; void run("verify"); } }, []);
   useEffect(() => {
     let live = true;
-    const timer = setInterval(() => { if (id.current) void api<{ operation: FileOperation }>("/files/status").then(result => {
-      if (live && result.operation?.id === id.current) { setOperation(result.operation); setStatusError(""); }
-      else if (live) setStatusError(t("This check is no longer available. Check the game again."));
-    }).catch(e => { if (live) setStatusError(e.message); }); }, 1000);
+    const timer = setInterval(() => {
+      if (!id.current || finished.current || polling.current) return;
+      polling.current = true;
+      void api<{ operation: FileOperation }>("/files/status").then(result => {
+        if (!live) return;
+        if (result.operation?.id === id.current) {
+          finished.current = ["complete", "failed", "cancelled"].includes(result.operation.state);
+          setOperation(result.operation);
+          setStatusError("");
+        } else {
+          finished.current = true;
+          setStatusError(t("This check is no longer available. Check the game again."));
+        }
+      }).catch(e => { if (live) setStatusError(e.message); })
+        .finally(() => { polling.current = false; });
+    }, 1000);
     return () => { live = false; clearInterval(timer); };
   }, []);
   const ended = operation && ["complete", "failed", "cancelled"].includes(operation.state);

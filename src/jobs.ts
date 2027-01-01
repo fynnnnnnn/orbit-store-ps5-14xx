@@ -25,10 +25,17 @@ export const downloadViews: DownloadView[] = [
 ];
 // Time left at this speed: minutes, then hours and minutes past the first hour.
 export function timeLeft(speed: string, seconds: number) {
-  const minutes = Math.ceil(seconds / 60);
+  const minutes = Math.ceil(Math.max(0, seconds) / 60);
   return minutes < 60
     ? t("{speed}/s · {minutes} min remaining", { speed, minutes })
     : t("{speed}/s · {hours} h {minutes} min remaining", { speed, hours: Math.floor(minutes / 60), minutes: minutes % 60 });
+}
+export function verificationLabel(verification: string) {
+  return verification === "sha256"
+    ? /* i18n */ "SHA-256 verified"
+    : verification === "unconfirmed"
+      ? /* i18n */ "Sync unconfirmed"
+      : /* i18n */ "Size verified";
 }
 // A retry's wait: seconds, then minutes once it's two minutes or more.
 export function retryWait(seconds: number) {
@@ -117,9 +124,16 @@ export function jobActions(job: Job, { busy, drives, queued, power }: { busy: bo
   return actions;
 }
 
-// Only receiver-managed downloads can be selected as a shutdown target.
+// Only receiver-managed active downloads can be selected as a shutdown target.
 export function powerJobAction(job: Job, power: System["power"], busy = false): JobAction | undefined {
-  if (!power?.available || job.id.startsWith("zero-") || job.status === "cancelled") return;
-  return { command: "power", label: power.enabled && power.jobId === job.id
+  const armedHere = !!power?.enabled && power.jobId === job.id;
+  if (
+    !power?.available ||
+    job.id.startsWith("zero-") ||
+    job.status === "cancelled" ||
+    (!armedHere && (job.status === "complete" || job.status === "error"))
+  )
+    return;
+  return { command: "power", label: armedHere
     ? /* i18n */ "Cancel automatic shutdown" : /* i18n */ "Shut down when finished", disabled: busy || !!job.removingFiles };
 }

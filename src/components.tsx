@@ -266,7 +266,7 @@ export function StorageRows({ drives }: { drives: Storage[] }) {
               <div className="storage-meter">
                 <span
                   style={{
-                    width: `${Math.min(100, Math.max(0, (1 - d.freeBytes / d.totalBytes) * 100))}%`,
+                    width: `${d.totalBytes > 0 ? Math.min(100, Math.max(0, (1 - d.freeBytes / d.totalBytes) * 100)) : 0}%`,
                   }}
                 />
               </div>

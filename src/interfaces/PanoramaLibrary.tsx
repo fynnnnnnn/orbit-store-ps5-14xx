@@ -101,6 +101,7 @@ export function PanoramaLibrary({
   if (!ready) {
     return (
       <section className="pn-library">
+        <div className="pn-browse-bar pn-library-bar">{tabs}</div>
         {lookupNotice}
         <div className="pn-hero-empty">
           <span className="pn-kicker">{busy ? t("Reading your library") : t("ShadowMount isn’t answering")}</span>

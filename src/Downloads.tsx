@@ -19,10 +19,11 @@ import { formatNumber, placeName, t, tn } from "./i18n";
 import { useInterfacePrefs } from "./interfaces/choice";
 import { CrossbarDownloads } from "./interfaces/CrossbarDownloads";
 import { PanoramaDownloads } from "./interfaces/PanoramaDownloads";
-import { powerJobAction, inactive, retryWait, statusLabels, timeLeft, unpackShort, waiting, type DownloadView } from "./jobs";
+import { powerJobAction, inactive, retryWait, statusLabels, timeLeft, unpackShort, verificationLabel, waiting, type DownloadView } from "./jobs";
 export function Downloads({
   jobs,
   games,
+  addons = [],
   drives,
   action,
   browse,
@@ -37,6 +38,7 @@ export function Downloads({
   jobs: Job[];
   power?: System["power"];
   games: Game[];
+  addons?: Game[];
   drives: Storage[];
   action: (id: string, name: string, remove?: boolean, password?: string) => Promise<void>;
   browse: () => void;
@@ -107,8 +109,12 @@ export function Downloads({
   }, [targetId, view]);
   const gameByRelease = useMemo(
     () =>
-      new Map(games.flatMap((g) => g.releases.map((r) => [r.id, g] as const))),
-    [games],
+      new Map(
+        [...games, ...addons].flatMap((g) =>
+          g.releases.map((r) => [r.id, g] as const),
+        ),
+      ),
+    [games, addons],
   );
   const groups = {
     Active: jobs.filter((j) => !inactive(j) && j.status !== "error"),
@@ -156,8 +162,8 @@ export function Downloads({
       restoreFocus();
     }
   }
-  function clearSelectedHistory() {
-    setHistoryJobs(jobs.filter(j => !j.removingFiles && j.status === (view === "Cancelled" ? "cancelled" : "complete")));
+  function clearSelectedHistory(target: "Finished" | "Cancelled" = view === "Cancelled" ? "Cancelled" : "Finished") {
+    setHistoryJobs(jobs.filter(j => !j.removingFiles && j.status === (target === "Cancelled" ? "cancelled" : "complete")));
   }
   // The dialogs every layout shares: archive password, cancel or delete, clear history.
   const dialogs = (
@@ -321,9 +327,9 @@ export function Downloads({
           setPasswordJob(job);
         }}
         clear={(v) => {
-          // The clear dialog and its request follow the view.
+          // The clear dialog and its request follow the chosen group directly.
           setView(v);
-          clearSelectedHistory();
+          clearSelectedHistory(v);
         }}
         browse={browse}
         addLinks={addLinks}
@@ -486,6 +492,7 @@ export function Downloads({
                   <p>
                     {r && `${r.provider} · ${formatLabel(r)} · `}
                     {j.sourceId === "link" && `${j.linkHost || t("Your link")} · `}
+                    {j.sourceId === "homebrew" && `${t("Homebrew")} · `}
                     {j.delivery === "torbox" && `${t("via TorBox")} · `}
                     {drive ? placeName(drive.label) : j.storageId}
                     {!drive && j.status !== "complete"
@@ -513,13 +520,9 @@ export function Downloads({
                           ? retryWait(seconds)
                           : t("Waiting to retry…")
                         : j.speed > 0
-                          ? timeLeft(bytes(j.speed), (total - done) / j.speed)
+                          ? timeLeft(bytes(j.speed), Math.max(0, total - done) / j.speed)
                           : j.status === "complete"
-                            ? j.verification === "sha256"
-                              ? t("SHA-256 verified")
-                              : j.verification === "unconfirmed"
-                                ? t("Sync unconfirmed")
-                                : t("Size verified")
+                            ? t(verificationLabel(j.verification))
                             : t("{size} remaining", {
                                 size: bytes(Math.max(0, j.total - j.received)),
                               })}
@@ -547,6 +550,11 @@ export function Downloads({
                   )}
                   <InstallationSummary job={j} />
                   <div className="queue-actions">
+                    {j.status === "complete" && openLibrary && (
+                      <button disabled={!!busy} onClick={() => openLibrary(j)}>
+                        {t("View in Library")}
+                      </button>
+                    )}
                     {j.status === "complete" && <button disabled={!!busy} onClick={() => void run(j, "packages")}>{installationLabel(j)}</button>}
                     {j.canEnterArchivePassword && <button disabled={!!busy || !drive} onClick={() => {
                       setArchivePassword(""); setError(""); setPasswordJob(j);

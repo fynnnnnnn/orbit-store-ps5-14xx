@@ -1,17 +1,8 @@
-import { VikingAccount } from "./VikingAccount";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { CatalogueUpdates } from "./CatalogueUpdates";
-import { TvApp } from "./TvApp";
-import { Debrid } from "./Debrid";
-import { ArchiveAccount } from "./ArchiveAccount";
-import { Updates } from "./Updates";
-import { Diagnostics } from "./Diagnostics";
 import { api } from "./api";
-import { Icon, Modal } from "./components";
+import { Icon } from "./components";
 import type { AutoStart as Status, System } from "./types";
 import { t, tn } from "./i18n";
-import { Appearance } from "./interfaces/Appearance";
-import { LanguageSetting } from "./LanguageSetting";
 function Row({
   title,
   action,
@@ -278,56 +269,5 @@ export function StartAutomatically({ auto }: { auto: AutoStartModel }) {
             )}
       </p>
     </>
-  );
-}
-
-export function AutoStart({
-  system,
-  close,
-  children,
-  initialSection,
-}: {
-  system: System | null;
-  close: () => void;
-  children?: ReactNode;
-  initialSection?: "debrid";
-}) {
-  const auto = useAutoStart();
-  const [stopped, setStopped] = useState(false);
-  useEffect(() => {
-    if (initialSection !== "debrid") return;
-    const frame = requestAnimationFrame(() => {
-      const section = document.querySelector<HTMLElement>(".debrid-settings");
-      section?.focus({ preventScroll: true });
-      section?.scrollIntoView({ block: "start" });
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [initialSection]);
-  return (
-    <Modal title={t("App settings")} close={close}>
-      <h1>{t("App settings")}</h1>
-      {initialSection === "debrid" && !stopped && <Debrid />}
-      {children}
-      <Appearance />
-      <LanguageSetting />
-      <Updates onStopped={() => setStopped(true)} />
-      {!stopped && (
-        <>
-          <TvApp />
-          {initialSection !== "debrid" && <Debrid />}
-          <ArchiveAccount />
-          <VikingAccount />
-          <CatalogueUpdates />
-          <Diagnostics />
-          <PayloadManagers system={system} auto={auto} />
-          <StartAutomatically auto={auto} />
-          {auto.error && (
-            <p className="form-error" role="alert">
-              {auto.error}
-            </p>
-          )}
-        </>
-      )}
-    </Modal>
   );
 }

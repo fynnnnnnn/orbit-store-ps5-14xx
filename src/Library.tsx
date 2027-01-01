@@ -173,11 +173,15 @@ function Inventory({
   }, [target, model.read]);
   useEffect(() => {
     if (!lookup) return;
-    const found = games.find(
-      (g) =>
-        g.onDrive &&
-        (lookup.path ? g.path === lookup.path : g.titleId === lookup.titleId),
-    );
+    const found =
+      (lookup.path
+        ? games.find((g) => g.onDrive && g.path === lookup.path)
+        : undefined) ||
+      (lookup.titleId
+        ? games.find(
+            (g) => g.titleId === lookup.titleId && (g.onDrive || g.installed),
+          )
+        : undefined);
     if (found) {
       setSelected(found.titleId);
       setLookup(null);

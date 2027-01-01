@@ -23,8 +23,45 @@ export function useController(back: () => void, consoleBrowser = false) {
       previousFrame = 0,
       stickScrollUntil = 0;
     let pointerPosition: { x: number; y: number } | null = null;
+    function isVisible(el: HTMLElement | null): el is HTMLElement {
+      return (
+        !!el &&
+        !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length) &&
+        !el.closest("[inert]")
+      );
+    }
+    function activeGamepad(): Gamepad | null {
+      const pads = navigator.getGamepads?.();
+      if (!pads) return null;
+      let fallback: Gamepad | null = null;
+      for (let i = 0; i < pads.length; i++) {
+        const pad = pads[i];
+        if (!pad || pad.connected === false) continue;
+        if (!fallback) fallback = pad;
+        if (
+          pad.buttons.some((button) => button?.pressed) ||
+          pad.axes.some((axis) => Math.abs(axis || 0) > 0.25)
+        )
+          return pad;
+      }
+      return fallback;
+    }
     function alertDialog() {
-      return document.querySelector<HTMLElement>('[role="alertdialog"][aria-modal="true"]');
+      const alerts = [
+        ...document.querySelectorAll<HTMLElement>(
+          '[role="alertdialog"][aria-modal="true"]',
+        ),
+      ].filter(isVisible);
+      return alerts[alerts.length - 1] || null;
+    }
+    function topDialog() {
+      const dialogs = [
+        ...document.querySelectorAll<HTMLElement>('[role="dialog"]'),
+      ].filter(isVisible);
+      return dialogs[dialogs.length - 1] || null;
+    }
+    function activeModal() {
+      return alertDialog() || topDialog();
     }
     function sendKey(current: HTMLElement, key: string) {
       dispatchingKey = true;
@@ -42,15 +79,22 @@ export function useController(back: () => void, consoleBrowser = false) {
     }
     function browseSearchKey(key: string) {
       const current = document.activeElement as HTMLElement | null;
-      if (
-        current?.tagName !== "INPUT" ||
-        current.getAttribute("aria-controls") !== "browse-results" ||
-        current.closest("[inert]")
-      )
+      if (current?.tagName !== "INPUT" || current.closest("[inert]"))
         return false;
-      const first = document
-        .getElementById("browse-results")
-        ?.querySelector<HTMLElement>(".game-tile");
+      const isBrowse =
+        current.getAttribute("aria-controls") === "browse-results";
+      const isHomebrew =
+        current.id === "homebrew-search" ||
+        current.getAttribute("aria-controls") === "homebrew-results";
+      if (!isBrowse && !isHomebrew) return false;
+      const first = isHomebrew
+        ? document
+            .getElementById("homebrew-results")
+            ?.querySelector<HTMLElement>(".hb-card")
+        : document
+            .getElementById("browse-results")
+            ?.querySelector<HTMLElement>(".game-tile, .cn-frame") ||
+          document.querySelector<HTMLElement>(".xb-browse .xb-row-main");
       // Single-line Search has no vertical caret movement. Keep horizontal
       // arrows for editing, but provide an exit even when there are no results.
       const next =
@@ -61,7 +105,9 @@ export function useController(back: () => void, consoleBrowser = false) {
           : key === "ArrowDown"
             ? first ||
               document.querySelector<HTMLElement>(
-                '.browse .collection-tabs [aria-pressed="true"]',
+                isHomebrew
+                  ? '.hb-page .collection-tabs [aria-pressed="true"], .hb-page .empty button'
+                  : '.browse .collection-tabs [aria-pressed="true"], .browse .empty button',
               )
             : key === "Enter"
               ? first
@@ -91,9 +137,10 @@ export function useController(back: () => void, consoleBrowser = false) {
         return;
       }
       if (comboKey("Escape", true)) return;
-      // A menu that owns its keys (Crossbar's choices) closes before the page.
+      const dialog = topDialog();
+      // A menu that owns its keys (Crossbar's choices) closes before its dialog or page.
       const current = document.activeElement as HTMLElement | null;
-      if (current?.closest("[data-own-arrows]")) {
+      if (current?.closest("[data-own-arrows]") && (!dialog || dialog.contains(current))) {
         const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
         dispatchingKey = true;
         try {
@@ -103,12 +150,30 @@ export function useController(back: () => void, consoleBrowser = false) {
         }
         if (escape.defaultPrevented) return;
       }
-      const support = document.querySelector<HTMLElement>("[data-support-dialog]");
-      const close = support ? support.querySelector<HTMLButtonElement>(".close") :
-        document.querySelector<HTMLButtonElement>('[role="dialog"] [data-dialog-back]') ||
-        document.querySelector<HTMLButtonElement>('[role="dialog"] .close');
-      if (close) close.click();
-      else if (document.dispatchEvent(new CustomEvent("orbit-page-back", { cancelable: true }))) onBack.current();
+      if (dialog) {
+        const close =
+          dialog.querySelector<HTMLButtonElement>("[data-dialog-back]") ||
+          dialog.querySelector<HTMLButtonElement>(".close");
+        if (close) {
+          close.click();
+          return;
+        }
+        if (dialog.hasAttribute("data-own-arrows")) {
+          const escape = new KeyboardEvent("keydown", {
+            key: "Escape",
+            bubbles: true,
+            cancelable: true,
+          });
+          dispatchingKey = true;
+          try {
+            dialog.dispatchEvent(escape);
+          } finally {
+            dispatchingKey = false;
+          }
+          if (escape.defaultPrevented) return;
+        }
+      }
+      if (document.dispatchEvent(new CustomEvent("orbit-page-back", { cancelable: true }))) onBack.current();
     }
     function railKey(key: string) {
       const current = document.activeElement as HTMLElement | null;
@@ -126,12 +191,89 @@ export function useController(back: () => void, consoleBrowser = false) {
     }
     function scrollDiscover(top: number) {
       if (!onConsole.current || !document.querySelector(".app.discover") ||
-          alertDialog() ||
-          document.querySelector('[role="dialog"]')) return false;
+          activeModal()) return false;
       // Vertical scrolling belongs to the page, not the horizontal row below
       // the PS5 browser cursor. Scrolling must not move the selected game.
       window.scrollBy({ top, left: 0, behavior: "auto" });
       return true;
+    }
+    function scrollableY(el: HTMLElement | null): boolean {
+      if (!el || !isVisible(el)) return false;
+      if (el.scrollHeight <= el.clientHeight + 1) return false;
+      const overflow = getComputedStyle(el).overflowY;
+      return overflow === "auto" || overflow === "scroll";
+    }
+    function scrollWithStick(deltaY: number, deltaX: number) {
+      const modal = activeModal();
+      if (modal) {
+        if (!deltaY) return false;
+        const current = document.activeElement as HTMLElement | null;
+        let region: HTMLElement | null = null;
+        if (current && modal.contains(current)) {
+          for (
+            let node: HTMLElement | null = current;
+            node && modal.contains(node);
+            node = node.parentElement
+          ) {
+            if (scrollableY(node)) {
+              region = node;
+              break;
+            }
+          }
+        }
+        if (!region) {
+          region =
+            [
+              ...modal.querySelectorAll<HTMLElement>(
+                "[data-scroll-region], .settings-panel, .cn-about, .cn-sheet-right, .verification-issues",
+              ),
+              modal,
+            ].find(scrollableY) || null;
+        }
+        if (!region) return false;
+        region.scrollBy({ top: deltaY, left: 0, behavior: "auto" });
+        return true;
+      }
+      if (deltaX) {
+        const current = document.activeElement as HTMLElement | null;
+        const xRegion =
+          current?.closest<HTMLElement>('[data-scroll="x"]') ||
+          [...document.querySelectorAll<HTMLElement>('[data-scroll="x"]')].find(
+            (el) => isVisible(el) && el.scrollWidth > el.clientWidth + 1,
+          ) ||
+          null;
+        if (xRegion && xRegion.scrollWidth > xRegion.clientWidth + 1) {
+          xRegion.scrollBy({ top: 0, left: deltaX, behavior: "auto" });
+          return true;
+        }
+        return false;
+      }
+      if (!deltaY) return false;
+      const current = document.activeElement as HTMLElement | null;
+      for (
+        let node: HTMLElement | null = current;
+        node && node !== document.body && node !== document.documentElement;
+        node = node.parentElement
+      ) {
+        if (scrollableY(node)) {
+          node.scrollBy({ top: deltaY, left: 0, behavior: "auto" });
+          return true;
+        }
+      }
+      const panel = [
+        ...document.querySelectorAll<HTMLElement>(
+          ".cn-rows, .settings-panel, [data-scroll-region]",
+        ),
+      ].find(scrollableY);
+      if (panel) {
+        panel.scrollBy({ top: deltaY, left: 0, behavior: "auto" });
+        return true;
+      }
+      if (document.documentElement.scrollHeight > window.innerHeight + 1) {
+        window.scrollBy({ top: deltaY, left: 0, behavior: "auto" });
+        return true;
+      }
+      return false;
     }
     function wheel(event: WheelEvent) {
       if (!onConsole.current || event.ctrlKey || event.defaultPrevented) return;
@@ -144,11 +286,14 @@ export function useController(back: () => void, consoleBrowser = false) {
       const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? window.innerHeight : 1;
       if (scrollDiscover(event.deltaY * unit)) event.preventDefault();
     }
-    function scrollContent(direction: string) {
+    function scrollContent(direction: string, modal: HTMLElement | null) {
       if (direction !== "ArrowUp" && direction !== "ArrowDown") return false;
       const current = document.activeElement as HTMLElement | null;
       if (!current?.matches("[data-controller-scroll]")) return false;
-      const region = current.closest<HTMLElement>("[data-scroll-region]");
+      if (modal && !modal.contains(current)) return false;
+      const region =
+        current.closest<HTMLElement>("[data-scroll-region]") ||
+        (current.scrollHeight > current.clientHeight + 1 ? current : null);
       if (!region) return false;
       const down = direction === "ArrowDown";
       if (
@@ -161,8 +306,8 @@ export function useController(back: () => void, consoleBrowser = false) {
       return true;
     }
     function move(direction: string) {
-      const modal = alertDialog() || document.querySelector("[data-support-dialog]") || document.querySelector('[role="dialog"]');
-      if (!modal && scrollContent(direction)) return;
+      const modal = activeModal();
+      if (scrollContent(direction, modal)) return;
       if (!modal && browseSearchKey(direction)) return;
       const scope = modal || document;
       const items = [...scope.querySelectorAll<HTMLElement>(focusable)].filter(
@@ -219,7 +364,7 @@ export function useController(back: () => void, consoleBrowser = false) {
       // navigation. Ignore movement echoes and small cursor jitter, but let
       // deliberate movement or touch switch back to pointer input.
       const position = { x: e.clientX, y: e.clientY };
-      const pad = navigator.getGamepads?.()[0];
+      const pad = activeGamepad();
       if (
         pad &&
         (pad.buttons.slice(12, 16).some((button) => button.pressed) ||
@@ -268,7 +413,7 @@ export function useController(back: () => void, consoleBrowser = false) {
         pointer();
         return;
       }
-      const select = !!navigator.getGamepads?.()[0]?.buttons[0]?.pressed;
+      const select = !!activeGamepad()?.buttons[0]?.pressed;
       const ownsConfirm =
         !root.classList.contains("pointer") &&
         ((onConsole.current && navigationOwned) ||
@@ -433,10 +578,8 @@ export function useController(back: () => void, consoleBrowser = false) {
     window.addEventListener("blur", blur);
     function shortcut(command: string) {
       if (
-        alertDialog() ||
-        document.querySelector(
-          '[role="dialog"], [role="combobox"][aria-expanded="true"]',
-        )
+        activeModal() ||
+        document.querySelector('[role="combobox"][aria-expanded="true"]')
       )
         return;
       const gameCommand =
@@ -456,11 +599,35 @@ export function useController(back: () => void, consoleBrowser = false) {
       }
       if (command === "details") return;
       if (command === "search") {
-        document
-          .querySelector<HTMLButtonElement>(
-            '.utilities [data-command="search"]',
-          )
-          ?.click();
+        const hbSearch = document.getElementById(
+          "homebrew-search",
+        ) as HTMLInputElement | null;
+        if (isVisible(hbSearch)) {
+          hbSearch.focus();
+          hbSearch.scrollIntoView({ block: "nearest", inline: "nearest" });
+          return;
+        }
+        const trigger = [
+          ...document.querySelectorAll<HTMLElement>('[data-command="search"]'),
+        ].find(isVisible);
+        if (trigger) {
+          if (trigger.tagName === "INPUT") {
+            trigger.focus();
+            trigger.scrollIntoView({ block: "nearest", inline: "nearest" });
+          } else {
+            trigger.click();
+          }
+          return;
+        }
+        const fallback = [
+          ...document.querySelectorAll<HTMLInputElement>(
+            '.search-field input[type="search"], .search-field input',
+          ),
+        ].find(isVisible);
+        if (fallback) {
+          fallback.focus();
+          fallback.scrollIntoView({ block: "nearest", inline: "nearest" });
+        }
         return;
       }
       // A page with collections (Cinema's Library and Downloads) steps
@@ -483,13 +650,23 @@ export function useController(back: () => void, consoleBrowser = false) {
       }
     }
     function tick(now: number) {
-      const pad = navigator.getGamepads?.()[0];
+      const pad = activeGamepad();
       const elapsed = previousFrame ? Math.min(50, Math.max(0, now - previousFrame)) : 16;
       previousFrame = now;
       if (pad) {
         const vertical = pad.axes[3] || 0, horizontal = pad.axes[2] || 0;
-        if (Math.abs(vertical) > 0.25 && Math.abs(vertical) >= Math.abs(horizontal) &&
-            scrollDiscover(vertical * elapsed * 0.9)) stickScrollUntil = now + 100;
+        if (
+          Math.abs(vertical) > 0.25 &&
+          Math.abs(vertical) >= Math.abs(horizontal) &&
+          scrollWithStick(vertical * elapsed * 0.9, 0)
+        )
+          stickScrollUntil = now + 100;
+        else if (
+          Math.abs(horizontal) > 0.25 &&
+          Math.abs(horizontal) > Math.abs(vertical) &&
+          scrollWithStick(0, horizontal * elapsed * 0.9)
+        )
+          stickScrollUntil = now + 100;
         const command = pad.buttons[0]?.pressed
           ? "select"
           : pad.buttons[1]?.pressed

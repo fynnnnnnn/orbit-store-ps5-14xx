@@ -75,139 +75,7 @@ function OptionRow({ label, note, value, options, change }: {
   );
 }
 
-export function Appearance({ page = false }: { page?: boolean }) {
-  const { prefs } = useInterfacePrefs();
-  if (page) return <AppearancePage />;
-  return (
-    <section
-      className="storage-row appearance-settings"
-      aria-labelledby="appearance-title"
-    >
-      <div>
-        <strong id="appearance-title">{t("Appearance")}</strong>
-        <p className="fine">
-          {t(
-            "Choose how Orbit looks and moves on this device. Your queue, favourites and settings stay the same.",
-          )}
-        </p>
-      </div>
-      <div
-        className="iface-cards"
-        role="radiogroup"
-        aria-label={t("Interface")}
-      >
-        {interfaces.map((i) => (
-          <button
-            key={i.name}
-            role="radio"
-            aria-checked={prefs.name === i.name}
-            className={`iface-card ${prefs.name === i.name ? "selected" : ""}`}
-            onClick={() => chooseInterface(i.name)}
-          >
-            <Thumb name={i.name} />
-            <span className="iface-name">
-              {t(i.title)}
-              {prefs.name === i.name && (
-                <span className="iface-in-use">{t("In use")}</span>
-              )}
-            </span>
-          </button>
-        ))}
-      </div>
-      <div className="appearance-options">
-        <div className="appearance-option" role="radiogroup" aria-label={t("Scores and playtimes on game cards")}>
-          <span>{t("Scores and playtimes on game cards")}</span>
-          {[true, false].map((on) => (
-            <button key={String(on)} role="radio" aria-checked={prefs.cardInsights === on}
-              aria-pressed={prefs.cardInsights === on} onClick={() => setInterfacePrefs({ cardInsights: on })}>
-              {on ? t("On") : t("Off")}
-            </button>
-          ))}
-        </div>
-        <div
-          className="appearance-option"
-          role="radiogroup"
-          aria-label={t("Motion")}
-        >
-          <span>{t("Motion")}</span>
-          {(["full", "reduced"] as const).map((motion) => (
-            <button
-              key={motion}
-              role="radio"
-              aria-checked={prefs.motion === motion}
-              aria-pressed={prefs.motion === motion}
-              onClick={() => setInterfacePrefs({ motion })}
-            >
-              {motion === "full" ? t("Full") : t("Reduced")}
-            </button>
-          ))}
-        </div>
-        {prefs.name === "crossbar" && (
-          <div className="appearance-option" role="radiogroup" aria-label={t("Ribbons")}>
-            <span>{t("Ribbons")}</span>
-            {(Object.keys(ribbonTitles) as Ribbons[]).map((value) => (
-              <button
-                key={value}
-                role="radio"
-                aria-checked={prefs.ribbons === value}
-                aria-pressed={prefs.ribbons === value}
-                onClick={() => setInterfacePrefs({ ribbons: value })}
-              >
-                {t(ribbonTitles[value])}
-              </button>
-            ))}
-          </div>
-        )}
-        {(prefs.name === "cinema" || prefs.name === "panorama") && (
-          <div
-            className="appearance-option"
-            role="radiogroup"
-            aria-label={prefs.name === "cinema" ? t("Art behind menus") : t("Art behind pages")}
-          >
-            <span>{prefs.name === "cinema" ? t("Art behind menus") : t("Art behind pages")}</span>
-            {[true, false].map((on) => (
-              <button
-                key={String(on)}
-                role="radio"
-                aria-checked={prefs.artBehind === on}
-                aria-pressed={prefs.artBehind === on}
-                onClick={() => setInterfacePrefs({ artBehind: on })}
-              >
-                {on ? (prefs.name === "cinema" ? t("Blurred game art") : t("Faint game art")) : t("Plain black")}
-              </button>
-            ))}
-          </div>
-        )}
-        {prefs.name === "panorama" && (
-          <div
-            className="appearance-option"
-            role="radiogroup"
-            aria-label={t("Accent colour")}
-          >
-            <span>{t("Accent colour")}</span>
-            {accents.map((a) => (
-              <button
-                key={a.value}
-                role="radio"
-                aria-checked={prefs.accent === a.value}
-                aria-pressed={prefs.accent === a.value}
-                className={`accent-${a.value}`}
-                onClick={() => setInterfacePrefs({ accent: a.value })}
-              >
-                <i aria-hidden="true" />
-                {t(a.label)}
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
-    </section>
-  );
-}
-
-// Settings → Appearance in Crossbar, Cinema and Panorama: the page's title,
-// the interface cards, then each option as a row.
-function AppearancePage() {
+export function Appearance({ page: _page = false }: { page?: boolean }) {
   const { prefs } = useInterfacePrefs();
   const motion = (
     <OptionRow
@@ -241,33 +109,35 @@ function AppearancePage() {
       change={(value) => setInterfacePrefs({ artBehind: value === "on" })}
     />
   );
-  // Each interface's options in its design's order.
+  // Each interface's options in its design's order; Store only uses Motion and card insights.
   const rows: ReactNode[] =
-    prefs.name === "crossbar"
-      ? [
-          <OptionRow
-            key="ribbons"
-            label={t("Ribbons")}
-            note={t("Crossbar's background")}
-            value={prefs.ribbons}
-            options={(Object.keys(ribbonTitles) as Ribbons[]).map((value) => ({ value, label: t(ribbonTitles[value]) }))}
-            change={(value) => setInterfacePrefs({ ribbons: value as Ribbons })}
-          />,
-          motion,
-        ]
-      : prefs.name === "cinema"
-        ? [motion, art]
-        : [
+    prefs.name === "store"
+      ? [motion]
+      : prefs.name === "crossbar"
+        ? [
             <OptionRow
-              key="accent"
-              label={t("Accent colour")}
-              value={prefs.accent}
-              options={accents.map((a) => ({ value: a.value, label: t(a.label) }))}
-              change={(value) => setInterfacePrefs({ accent: value as Accent })}
+              key="ribbons"
+              label={t("Ribbons")}
+              note={t("Crossbar's background")}
+              value={prefs.ribbons}
+              options={(Object.keys(ribbonTitles) as Ribbons[]).map((value) => ({ value, label: t(ribbonTitles[value]) }))}
+              change={(value) => setInterfacePrefs({ ribbons: value as Ribbons })}
             />,
             motion,
-            art,
-          ];
+          ]
+        : prefs.name === "cinema"
+          ? [motion, art]
+          : [
+              <OptionRow
+                key="accent"
+                label={t("Accent colour")}
+                value={prefs.accent}
+                options={accents.map((a) => ({ value: a.value, label: t(a.label) }))}
+                change={(value) => setInterfacePrefs({ accent: value as Accent })}
+              />,
+              motion,
+              art,
+            ];
   return (
     <section className="appearance-page" aria-labelledby="appearance-title">
       <h1 className="settings-title" id="appearance-title">

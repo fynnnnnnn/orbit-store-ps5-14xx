@@ -7,7 +7,7 @@ import { formatNumber, placeName, t, tn } from "../i18n";
 import { chainMessage } from "../Installation";
 import { Artwork } from "../Artwork";
 import { downloadFirmwareNote } from "../firmware";
-import { jobActions, progressOf, retryWait, statusLabels, timeLeft, type DownloadView, type JobAction, type JobCommand } from "../jobs";
+import { jobActions, progressOf, retryWait, statusLabels, timeLeft, verificationLabel, type DownloadView, type JobAction, type JobCommand } from "../jobs";
 import { CrossbarList, type XbRow } from "./CrossbarList";
 import { Glyph, type GlyphName } from "./Glyph";
 import { Ring } from "./Ring";
@@ -104,7 +104,7 @@ export function CrossbarDownloads({
     const seconds = Math.max(0, Math.ceil(job.retryAt - Date.now() / 1000));
     const actions = jobActions(job, { busy: !!busy, drives, queued, power });
     const status = job.removingFiles ? t("Deleting downloaded files…") : job.removalError ? t(job.removalError) : t(statusLabels[job.status] || job.status);
-    const verified = job.verification === "sha256" ? t("SHA-256 verified") : t("Size verified");
+    const verified = t(verificationLabel(job.verification));
     const lost = !drive && job.status !== "complete";
     const timing =
       job.status === "retrying"
@@ -112,7 +112,7 @@ export function CrossbarDownloads({
           ? retryWait(seconds)
           : t("Waiting to retry…")
         : job.speed > 0
-          ? timeLeft(bytes(job.speed), (total - done) / job.speed)
+          ? timeLeft(bytes(job.speed), Math.max(0, total - done) / job.speed)
           : "";
     // The focused card's first line, as in Store's row: where it comes from, or why it stopped.
     const meta =
@@ -123,6 +123,7 @@ export function CrossbarDownloads({
           : [
               release ? `${release.provider} · ${formatLabel(release)}` : "",
               job.sourceId === "link" ? job.linkHost || t("Your link") : "",
+              job.sourceId === "homebrew" ? t("Homebrew") : "",
               job.delivery === "torbox" ? t("via TorBox") : "",
               drive ? placeName(drive.label) : job.storageId,
               lost ? t("Reconnect this drive") : "",
@@ -150,7 +151,11 @@ export function CrossbarDownloads({
       render: (focused) => (
         <>
           <span className="xb-row-art">
-            {game && <Artwork src={game.cover} fallbackSrc={game.coverFallback} alt="" decoding="async" referrerPolicy="no-referrer" />}
+            {game ? (
+              <Artwork src={game.cover} fallbackSrc={game.coverFallback} alt="" decoding="async" referrerPolicy="no-referrer" />
+            ) : job.sourceId === "homebrew" ? (
+              <Glyph name="box" size={22} />
+            ) : null}
           </span>
           <span className="xb-row-text">
             <span className="xb-row-title">{title}</span>

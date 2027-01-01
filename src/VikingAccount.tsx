@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { t } from "./i18n";
 
@@ -13,29 +13,32 @@ export function VikingAccount() {
   const [status, setStatus] = useState<Status | null>(null);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
+  const alive = useRef(true);
   useEffect(() => {
-    let live = true;
-    api<Status>("/browser").then(s => { if (live) setStatus(s); })
-      .catch(e => { if (live) setError(e.message); });
-    return () => { live = false; };
+    alive.current = true;
+    api<Status>("/browser").then(s => { if (alive.current) setStatus(s); })
+      .catch(e => { if (alive.current) setError(e.message); });
+    return () => { alive.current = false; };
   }, []);
   async function open(check = false) {
     if (sending) return;
     setSending(true); setError("");
     try {
       const opened = await api<Status>("/browser", { action: check ? "viking-check" : "viking-account", returnTarget: "browser" });
+      if (!alive.current) return;
       // Report launch failures from the worker, without treating an open page
       // as proof of authentication. The user finishes sign-in on the PS5.
       for (let i = 0; i < 40; i++) {
         await new Promise(resolve => setTimeout(resolve, 250));
+        if (!alive.current) return;
         const next = await api<Status & { id: string }>("/browser");
-        if (next.id !== opened.id) break;
+        if (!alive.current || next.id !== opened.id) break;
         setStatus(next);
         if (next.state === "failed") { setError(next.message); break; }
         if (!next.active) break;
       }
-    } catch (e) { setError((e as Error).message); }
-    finally { setSending(false); }
+    } catch (e) { if (alive.current) setError((e as Error).message); }
+    finally { if (alive.current) setSending(false); }
   }
   useEffect(() => {
     const refresh = () => { if (status?.vikingAccountAvailable && !status.active && !sending) void open(true); };
@@ -68,23 +71,30 @@ export function VikingPass() {
   const [value, setValue] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
+  const alive = useRef(true);
   async function act(body: Record<string, string>) {
     setSending(true); setError("");
     try {
-      setStatus(await api<VikingPassStatus>("/viking-pass", body));
-    } catch (e) { setError((e as Error).message); }
+      const next = await api<VikingPassStatus>("/viking-pass", body);
+      if (alive.current) setStatus(next);
+    } catch (e) { if (alive.current) setError((e as Error).message); }
     // Like a password, the pasted pass isn't kept in the page.
-    finally { if (body.action === "save") setValue(""); setSending(false); }
+    finally {
+      if (alive.current) {
+        if (body.action === "save") setValue("");
+        setSending(false);
+      }
+    }
   }
   useEffect(() => {
-    let live = true;
+    alive.current = true;
     api<VikingPassStatus>("/viking-pass").then(next => {
-      if (!live) return;
+      if (!alive.current) return;
       setStatus(next);
       // Not checked since Orbit started: ask Vikingfile once.
       if (next.saved && next.state === "unknown" && !next.busy) void act({ action: "check" });
-    }).catch(e => { if (live) setError((e as Error).message); });
-    return () => { live = false; };
+    }).catch(e => { if (alive.current) setError((e as Error).message); });
+    return () => { alive.current = false; };
   }, []);
   const busy = sending || !!status?.busy;
   const state = !status?.saved ? t("No pass saved")
