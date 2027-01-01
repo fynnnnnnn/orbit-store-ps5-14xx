@@ -10,9 +10,14 @@ import { Select } from "./Select";
 import { bytes, type Storage } from "./types";
 import { placeName, t, tn } from "./i18n";
 
+export interface ArtCacheStats {
+  count: number;
+  bytes: number;
+  maxBytes: number;
+}
 export interface SpaceItem {
   id: string;
-  kind: "package" | "archive" | "partial" | "game";
+  kind: "package" | "archive" | "partial" | "game" | string;
   title: string;
   name?: string;
   sizeBytes: number;
@@ -81,10 +86,13 @@ export function defaultSelection(list: SpaceList) {
   return new Set(list.leftovers.map((item) => item.id));
 }
 
-const kindLabels: Record<Exclude<SpaceItem["kind"], "game">, string> = {
+const kindLabels: Record<string, string> = {
   package: /* i18n */ "Installed package",
   archive: /* i18n */ "Archive kept after unpacking",
   partial: /* i18n */ "Cancelled download",
+  temp: /* i18n */ "Left by Orbit",
+  leftover: /* i18n */ "Left by Orbit",
+  backup: /* i18n */ "Left by Orbit",
 };
 
 export function FreeSpaceHost({ drives, refresh }: { drives: Storage[]; refresh: () => Promise<unknown> }) {
@@ -118,8 +126,15 @@ function FreeSpace({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const [artCache, setArtCache] = useState<ArtCacheStats | null>(null);
+  const [clearingArt, setClearingArt] = useState(false);
   const alive = useRef(true);
-  useEffect(() => () => { alive.current = false; }, []);
+  const loadGen = useRef(0);
+  const following = useRef(false);
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
   const drive = drives.find((d) => d.id === storageId);
   const free = list?.projectedFreeBytes ?? drive?.projectedFreeBytes ?? 0;
   const short = request.need ? spaceShort(request.need.bytes, free) : 0;
@@ -128,10 +143,11 @@ function FreeSpace({
   const chosenItems = items.filter((item) => selected.has(item.id));
 
   async function load(id: string, keep = false) {
+    const gen = ++loadGen.current;
     setError("");
     try {
       const next = await api<SpaceList>("/space", { action: "list", storageId: id });
-      if (!alive.current) return null;
+      if (!alive.current || gen !== loadGen.current) return null;
       setList(next);
       setSelected((previous) =>
         keep
@@ -146,7 +162,7 @@ function FreeSpace({
       }
       return next;
     } catch (e) {
-      if (alive.current) setError((e as Error).message);
+      if (alive.current && gen === loadGen.current) setError((e as Error).message);
       return null;
     }
   }
@@ -155,6 +171,40 @@ function FreeSpace({
     // Only when the list is first needed or the drive changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [step, storageId]);
+  async function loadArtCache() {
+    try {
+      const stats = await api<ArtCacheStats>("/art/cache");
+      if (alive.current && typeof stats?.count === "number" && typeof stats?.bytes === "number")
+        setArtCache(stats);
+    } catch {
+      // Older services without /api/v1/art/cache omit the artwork cache section cleanly.
+      if (alive.current) setArtCache(null);
+    }
+  }
+  useEffect(() => {
+    if (step === "list") void loadArtCache();
+  }, [step]);
+  async function clearArtCache() {
+    if (clearingArt) return;
+    setClearingArt(true);
+    setError("");
+    setNotice("");
+    try {
+      const next = await api<ArtCacheStats & { ok?: boolean }>("/art/cache/clear", {});
+      if (!alive.current) return;
+      if (typeof next?.count === "number" && typeof next?.bytes === "number")
+        setArtCache({ count: next.count, bytes: next.bytes, maxBytes: next.maxBytes ?? artCache?.maxBytes ?? 0 });
+      else
+        await loadArtCache();
+      setNotice(t("Artwork cache cleared."));
+      void refresh().catch(() => {});
+      void load(storageId, true);
+    } catch (e) {
+      if (alive.current) setError((e as Error).message);
+    } finally {
+      if (alive.current) setClearingArt(false);
+    }
+  }
 
   async function finish(done: SpaceStatus) {
     void refresh().catch(() => {});
@@ -169,6 +219,10 @@ function FreeSpace({
       setNotice(t("Deleted {size}.", { size: bytes(done.freedBytes) }));
       return;
     }
+    if (request.need && !next) {
+      setError(t("Orbit could not complete this request."));
+      return;
+    }
     const left = request.need && next ? spaceShort(request.need.bytes, next.projectedFreeBytes) : 0;
     if (left > 0) {
       setError(t("Still {size} short. Select more to delete.", { size: bytes(left) }));
@@ -178,17 +232,23 @@ function FreeSpace({
     request.then.run();
   }
   async function follow() {
-    for (;;) {
-      await new Promise((resolve) => setTimeout(resolve, 600));
-      if (!alive.current) return;
-      const next = await api<SpaceStatus>("/space").catch(() => null);
-      if (!alive.current) return;
-      if (!next) continue;
-      setStatus(next);
-      if (next.state !== "deleting") {
-        await finish(next);
-        return;
+    if (following.current) return;
+    following.current = true;
+    try {
+      for (;;) {
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        if (!alive.current) return;
+        const next = await api<SpaceStatus>("/space").catch(() => null);
+        if (!alive.current) return;
+        if (!next) continue;
+        setStatus(next);
+        if (next.state !== "deleting") {
+          await finish(next);
+          return;
+        }
       }
+    } finally {
+      following.current = false;
     }
   }
   async function remove() {
@@ -232,7 +292,7 @@ function FreeSpace({
           <small dir="auto">
             {item.kind === "game"
               ? [item.format, item.mounted ? t("Mounted") : ""].filter(Boolean).join(" · ")
-              : [t(kindLabels[item.kind]), item.name].filter(Boolean).join(" · ")}
+              : [t(kindLabels[item.kind] || /* i18n */ "Left by Orbit"), item.name].filter(Boolean).join(" · ")}
           </small>
         </span>
         <span className="space-item-size">{bytes(item.sizeBytes)}</span>
@@ -274,7 +334,7 @@ function FreeSpace({
               <Select
                 label={t("Drive")}
                 value={storageId}
-                onChange={(id) => { setStorageId(id); setList(null); setNotice(""); }}
+                onChange={(id) => { loadGen.current++; setStorageId(id); setList(null); setNotice(""); }}
                 options={drives.map((d) => ({
                   value: d.id,
                   label: `${placeName(d.label)} · ${t("{size} free", { size: bytes(d.freeBytes) })}`,
@@ -309,6 +369,28 @@ function FreeSpace({
               <section className="space-group" aria-label={t("Games")}>
                 <h3>{t("Games")}</h3>
                 <ul className="space-items">{list.games.map(row)}</ul>
+              </section>
+            )}
+            {artCache && (
+              <section className="space-group" aria-label={t("Artwork cache")}>
+                <h3>{t("Artwork cache")}</h3>
+                <div className="space-item">
+                  <span className="space-item-text">
+                    <strong>{tn(artCache.count, "{count} image", "{count} images")}</strong>
+                    <small>
+                      {artCache.maxBytes > 0
+                        ? t("{used} used of {total}", { used: bytes(artCache.bytes), total: bytes(artCache.maxBytes) })
+                        : bytes(artCache.bytes)}
+                    </small>
+                  </span>
+                  <button
+                    type="button"
+                    disabled={clearingArt || busy || (artCache.count === 0 && artCache.bytes === 0)}
+                    onClick={() => void clearArtCache()}
+                  >
+                    {clearingArt ? t("Clearing…") : t("Clear cache")}
+                  </button>
+                </div>
               </section>
             )}
             {notice && <p className="space-notice" role="status">{notice}</p>}

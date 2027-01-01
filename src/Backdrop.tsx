@@ -17,8 +17,15 @@ export const Backdrop = memo(function Backdrop({
   settle = false,
   preferPublisherHero = false,
 }: Props) {
-  if (settle) return <SettledBackdrop games={games} active={active} />;
-  const game = games.find((g) => g.id === active);
+  if (settle)
+    return (
+      <SettledBackdrop
+        games={games}
+        active={active}
+        preferPublisherHero={preferPublisherHero}
+      />
+    );
+  const game = active ? games.find((g) => g.id === active) : undefined;
   return (
     <div className="backdrop" aria-hidden="true">
       {game && (
@@ -32,7 +39,7 @@ export const Backdrop = memo(function Backdrop({
   );
 });
 
-function SettledBackdrop({ games, active }: Props) {
+function SettledBackdrop({ games, active, preferPublisherHero = false }: Props) {
   const [shown, setShown] = useState(active);
   useEffect(() => {
     // Keep focus/title changes immediate, but don't fetch and decode a new
@@ -43,7 +50,8 @@ function SettledBackdrop({ games, active }: Props) {
   return (
     <Backdrop
       games={games}
-      active={games.some((game) => game.id === shown) ? shown : active}
+      active={shown && games.some((game) => game.id === shown) ? shown : active}
+      preferPublisherHero={preferPublisherHero}
     />
   );
 }
