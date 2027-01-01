@@ -53,17 +53,22 @@ Unofficial community build. Not a product of Sony, and not affiliated with the o
 
 Every release on the [Releases page](https://github.com/fynnnnnnn/orbit-store-ps5-14xx/releases) ships:
 
-- **`orbit_store.elf`** — standalone PS5 background service & web UI (**no kstuff needed**).
+- **`orbit_store.elf`** — standalone PS5 background service & web UI (no `kstuff` needed to browse and download; see
+  [Requirements](#requirements) for playing games).
 - **`PPSA99177_1440.zip`** — native TV app folder with the updated `orbit_store.elf` bundled inside
   `PPSA99177/orbit/orbit_store.elf`.
 - **`SHA256SUMS`** — SHA-256 checksums for all release files.
 
 ## Requirements
 
-| Mode | What you need on the PS5 |
+| What you want to do | What you need on the PS5 |
 |---|---|
-| **Browser / Media-tab (`orbit_store.elf`)** | Jailbroken PS5 (14.00+) with an ELF loader (port `9021`) or [Payload Manager](https://github.com/itsPLK/ps5-payload-manager). **No kstuff needed.** |
-| **Native TV app (`PPSA99177_1440.zip`)** | A `kstuff` build for your 14.xx firmware (e.g. [Fenix46/kstuff-ng-14.xx](https://github.com/Fenix46/kstuff-ng-14.xx) or [ReSo72/kstuff-1440](https://github.com/ReSo72/kstuff-1440)) + `ShadowMountPlus` ([Fenix46/ShadowMountPlus-14.23](https://github.com/Fenix46/ShadowMountPlus-14.23)) or [Kraken Mount](https://github.com/quer3q/kraken-mount). |
+| **Browse & download (`orbit_store.elf`)** | Jailbroken PS5 (14.00+) with an ELF loader (port `9021`) or [Payload Manager](https://github.com/itsPLK/ps5-payload-manager). **No `kstuff` needed** just to open the web UI, browse, download and extract files. |
+| **Mount & play downloaded games / homebrew apps** | A `kstuff` build for your 14.xx firmware (e.g. [Fenix46/kstuff-ng-14.xx](https://github.com/Fenix46/kstuff-ng-14.xx) or [ReSo72/kstuff-1440](https://github.com/ReSo72/kstuff-1440)) **+** `ShadowMountPlus` ([Fenix46/ShadowMountPlus-14.23](https://github.com/Fenix46/ShadowMountPlus-14.23)) or [Kraken Mount](https://github.com/quer3q/kraken-mount). |
+| **Native TV app (`PPSA99177_1440.zip`)** | Same `kstuff` **+** `ShadowMountPlus` or `Kraken Mount` setup as above. |
+
+> **Note:** Orbit Store itself starts and downloads without `kstuff`, **but to mount and play downloaded games or launch
+> homebrew apps / the TV app, you need `kstuff` and `ShadowMountPlus` (or `Kraken Mount`) running on your PS5.**
 
 ### Firmware support
 

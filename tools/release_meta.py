@@ -62,7 +62,8 @@ def catalog(ver, tv_zip):
             "description": (
                 "Community PS5 14.00+ rebuild of Orbit Store with 14.xx Media-tab tile fallback "
                 "and S0niSucks catalogue r131 feed. Open http://<PS5-IP>:34177 on your phone, PC "
-                "or PS5. No kstuff needed for the browser version. Tested on FW 14.40."
+                "or PS5. No kstuff needed to browse/download; playing downloaded games or using "
+                "the TV app requires kstuff + ShadowMountPlus or Kraken Mount. Tested on FW 14.40."
             ),
             "last_update": datetime.date.today().isoformat(),
             "version": tag,
