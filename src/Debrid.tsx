@@ -15,6 +15,11 @@ export interface DebridStatus {
   revision: number;
   lastDelivery?: "direct" | "torbox";
   alwaysUseTorBox?: boolean;
+  addition?: {
+    releaseId: string;
+    state: "pending" | "added" | "existing" | "failed";
+    error: string;
+  };
   hosts: { sourceId: string; available: boolean; maxFileSize: number }[];
 }
 // Always use TorBox covers the options TorBox can take now. Others, such as
@@ -48,19 +53,27 @@ export function useDebrid(enabled = true) {
   const [error, setError] = useState("");
   const alive = useRef(false),
     loading = useRef(false);
+  const generation = useRef(0);
+  async function add(releaseId: string) {
+    const next = await api<DebridStatus>("/debrid/add", { releaseId });
+    // Discard any account poll that started before the submission.
+    generation.current++;
+    if (alive.current) setStatus(next);
+  }
   const refresh = useCallback(async () => {
     if (!alive.current || loading.current) return;
     loading.current = true;
+    const currentGeneration = generation.current;
     try {
       const next = await api<DebridStatus>("/debrid");
-      if (alive.current) {
+      if (alive.current && currentGeneration === generation.current) {
         setStatus((current) =>
           JSON.stringify(current) === JSON.stringify(next) ? current : next,
         );
         setError("");
       }
     } catch (e) {
-      if (alive.current) {
+      if (alive.current && currentGeneration === generation.current) {
         setStatus(null);
         setError((e as Error).message);
       }
@@ -68,19 +81,20 @@ export function useDebrid(enabled = true) {
       loading.current = false;
     }
   }, []);
+  const adding = status?.addition?.state === "pending";
   useEffect(() => {
     alive.current = enabled;
     if (!enabled) return;
     void refresh();
     const timer = setInterval(() => {
       if (document.visibilityState !== "hidden") void refresh();
-    }, 5000);
+    }, adding ? 1000 : 5000);
     return () => {
       alive.current = false;
       clearInterval(timer);
     };
-  }, [enabled, refresh]);
-  return { status, error, refresh };
+  }, [enabled, refresh, adding]);
+  return { status, error, refresh, add };
 }
 export function Debrid() {
   const { status, error: connectionError, refresh } = useDebrid();

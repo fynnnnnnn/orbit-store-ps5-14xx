@@ -6,6 +6,8 @@ int debrid_start(void);
 void debrid_stop(void);
 cJSON *debrid_status(void);
 int debrid_action(const cJSON *input, char *error, size_t cap);
+/* Schedule a web download in the connected account, without a local queue entry. */
+int debrid_add(const char *release_id, char *error, size_t cap);
 /* Called under orbit.mutex; does not perform network requests. */
 int debrid_prepare_locked(const Release *release, Job *job, char *error, size_t cap);
 /* Suggested route only. Reported host limits never prevent an explicit TorBox request. */

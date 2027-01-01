@@ -550,6 +550,37 @@ export function Details({
     system?.paired && showDownload
       ? downloadUnavailable || (useBrowser && !browser?.available)
       : pending;
+  // Cloud-only submissions need neither a local destination nor free space.
+  const addition = debrid.status?.addition;
+  const currentAdd = addition?.releaseId === releaseId ? addition : undefined;
+  const showAdd = system?.paired && system.platform === "ps5" && release.id === releaseId &&
+    (canTorbox || !!currentAdd);
+  const added = currentAdd?.state === "added" || currentAdd?.state === "existing";
+  const addDisabled = !canTorbox || pending || !!browser?.active || addition?.state === "pending" || added;
+  const addLabel = currentAdd?.state === "pending" ? t("Please wait…")
+    : currentAdd?.state === "added" ? t("Added to TorBox")
+    : currentAdd?.state === "existing" ? t("Already in TorBox")
+    : t("Add to TorBox");
+  const addHint = t("Download later in Debrid Manager.");
+  const addError = currentAdd?.error ? t(currentAdd.error) : "";
+  async function addToTorbox() {
+    if (!showAdd || addDisabled) return;
+    setPending(true);
+    setError("");
+    try {
+      await debrid.add(releaseId);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setPending(false);
+    }
+  }
+  const addButton = showAdd && (
+    <button className={iface === "cinema" ? "cn-button" : "sheet-torbox"} onClick={addToTorbox} disabled={addDisabled}>
+      <Glyph name={added ? "check" : "cloud"} size={18} />
+      <span aria-live="polite">{addLabel}</span>
+    </button>
+  );
   // The notes Store shows around its download button, for Crossbar and Panorama.
   const noteList: { key: string; text: string; warn?: boolean }[] = [
     ...(initialSelection
@@ -578,6 +609,7 @@ export function Details({
       ? [{ key: "no-drive", warn: true, text: t("Connect a writable drive to your PS5.") }]
       : []),
     ...(error ? [{ key: "error", warn: true, text: error }] : []),
+    ...(addError ? [{ key: "add-error", warn: true, text: addError }] : []),
   ];
   // What the main button does, under its label: size and drive, or the handoff.
   const primaryDetail =
@@ -654,6 +686,22 @@ export function Details({
           </>
         ),
       },
+      ...(showAdd ? [{
+        key: "torbox-add",
+        compact: true,
+        disabled: addDisabled,
+        activate: () => void addToTorbox(),
+        render: () => (
+          <>
+            <span className="xb-row-icon"><Glyph name={added ? "check" : "cloud"} size={22} /></span>
+            <span className="xb-row-text">
+              <span className="xb-row-title" aria-live="polite">{addLabel}</span>
+              <span className="xb-row-sub">{addHint}</span>
+              {(error || addError) && <span className="xb-note warn" role="alert">{error || addError}</span>}
+            </span>
+          </>
+        ),
+      }] : []),
       ...(everything.available
         ? [
             {
@@ -892,6 +940,15 @@ export function Details({
               label={actionLabel}
               onClick={() => primaryAction()}
             />
+            {showAdd && <PnTile
+              size="wide"
+              tone="dark"
+              glyph={added ? "check" : "cloud"}
+              title={<span aria-live="polite">{addLabel}</span>}
+              sub={addHint}
+              disabled={addDisabled}
+              onClick={addToTorbox}
+            />}
             {!game.addonId && <PnTile
               tone="dark"
               className="lower"
@@ -1197,13 +1254,15 @@ export function Details({
                       <Glyph name={useBrowser && showDownload ? "send" : "down"} size={18} stroke={2} />
                       {actionLabel}
                     </button>
+                    {addButton}
                     {showDownload && system?.paired && !torbox && release.browserAvailable && release.directAvailable !== false && (
                       <button className="cn-button" onClick={startDirect} disabled={downloadUnavailable}>
                         {t("Download directly")}
                       </button>
                     )}
                   </div>
-                  <p className="cn-footnote">{t("Saves a file to your console. Installation and launching are separate.")}</p>
+                  {addError && <p className="cn-note warn" role="alert">{addError}</p>}
+                  <p className="cn-footnote">{showAdd ? addHint : t("Saves a file to your console. Installation and launching are separate.")}</p>
                 </div>
                 <div className="cn-sheet-right">
                   <p className="cn-section-label">{t("Version")}</p>
@@ -1782,8 +1841,10 @@ export function Details({
               >
                 {actionLabel}
               </button>
+              {addButton}
+              {addError && <p className="form-error" role="alert">{addError}</p>}
               <p className="sheet-footnote">
-                {t(
+                {showAdd ? addHint : t(
                   "Saves a file to your console. Installation and launching are separate.",
                 )}
               </p>

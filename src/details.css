@@ -460,6 +460,16 @@ html:not(.pointer) .game-sheet .primary:focus {
   font-size: 0.96rem;
   padding: 0.7rem 0.8rem;
 }
+.game-sheet .sheet-torbox {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.55rem;
+  width: 100%;
+  margin-top: 0.55rem;
+  padding: 0.65rem;
+  font-size: 0.9rem;
+}
 .game-sheet .sheet-footnote {
   margin-top: 0.65rem;
   font-size: 0.65rem;

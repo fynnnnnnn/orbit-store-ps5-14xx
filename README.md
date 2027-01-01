@@ -109,6 +109,18 @@ Then open Orbit Store via the **Orbit Store** tile in the **Media** tab, or at `
 2. Extract `PPSA99177_1440.zip` and copy the `PPSA99177/` folder to `/data/homebrew/PPSA99177/`.
 3. Launch **Orbit Store** from the PS5 Games row.
 
+## Add to TorBox
+
+Connect TorBox in App settings and select a release from an enabled source.
+When TorBox supports that source, choose **Add to TorBox** in the download options
+to send the link to your account. Orbit checks for an existing web download
+first. This action uses no local download slot and requires no destination drive.
+
+**Added to TorBox** confirms that TorBox accepted the link. Once the file is
+ready, open Debrid Manager with the same TorBox account and select the file
+in your library. To have Orbit download the file to the PS5 itself, use
+**Download via TorBox** instead.
+
 ## Build from source (Windows, without WSL or Docker)
 
 The build uses portable tools in `..\..\HomeBrew\_toolchain` (or set `ORBIT_TOOLCHAIN`):

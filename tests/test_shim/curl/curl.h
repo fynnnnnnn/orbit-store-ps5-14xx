@@ -63,6 +63,7 @@ typedef int (*curl_xferinfo_callback)(void *clientp, curl_off_t dltotal, curl_of
 
 typedef enum {
     CURLOPT_URL = 10002,
+    CURLOPT_POSTFIELDS = 10015,
     CURLOPT_WRITEDATA = 10001,
     CURLOPT_WRITEFUNCTION = 20011,
     CURLOPT_HEADERDATA = 10029,
@@ -114,6 +115,7 @@ typedef enum {
 
 typedef struct TestCurl {
     char url[2048];
+    const char *postfields;
     char range[128];
     long nobody;
     long status;
@@ -164,6 +166,9 @@ static inline CURLcode curl_easy_setopt(CURL *c, CURLoption opt, ...) {
     va_list ap;
     va_start(ap, opt);
     switch (opt) {
+        case CURLOPT_POSTFIELDS:
+            c->postfields = va_arg(ap, const char *);
+            break;
         case CURLOPT_URL: {
             const char *u = va_arg(ap, const char *);
             snprintf(c->url, sizeof c->url, "%s", u ? u : "");
@@ -291,6 +296,24 @@ typedef struct {
 static inline CURLU *curl_url(void) { return calloc(1, sizeof(CURLU)); }
 static inline void curl_url_cleanup(CURLU *u) { free(u); }
 static inline void curl_free(void *p) { free(p); }
+static inline char *curl_easy_escape(CURL *c, const char *s, int length) {
+    (void)c;
+    size_t n = length > 0 ? (size_t)length : strlen(s);
+    char *out = malloc(3 * n + 1);
+    if (!out) return NULL;
+    size_t pos = 0;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char ch = (unsigned char)s[i];
+        if (strchr("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.~", ch))
+            out[pos++] = (char)ch;
+        else {
+            snprintf(out + pos, 4, "%%%02X", (unsigned)ch);
+            pos += 3;
+        }
+    }
+    out[pos] = 0;
+    return out;
+}
 static inline char *curl_easy_unescape(CURL *c, const char *s, int inlen, int *outlen) {
     (void)c;
     size_t n = inlen > 0 ? (size_t)inlen : strlen(s);

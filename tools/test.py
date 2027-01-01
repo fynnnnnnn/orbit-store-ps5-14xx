@@ -15,6 +15,7 @@ TESTS = [
     ("test_homebrew", ["tests/test_homebrew.c", ".deps/cjson/cJSON.c"]),
     ("test_transfer", ["tests/test_transfer.c", ".deps/cjson/cJSON.c", "backend/download_policy.c"]),
     ("test_art", ["tests/test_art.c", ".deps/cjson/cJSON.c"]),
+    ("test_debrid", ["tests/test_debrid.c", ".deps/cjson/cJSON.c"]),
 ]
 
 

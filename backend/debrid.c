@@ -48,6 +48,13 @@ static struct {
     char key[KEY_CAP], pending_key[KEY_CAP], account[65], error[256];
     time_t checked, retry_at, next_check;
     unsigned revision;
+    /* Only the account worker touches this snapshot while adding. It is never
+     * inserted into orbit.jobs or assigned storage. */
+    Job add_job;
+    bool adding;
+    char add_error[256];
+    const char *add_state;
+    time_t add_finished;
     struct { bool available; int64_t limit; } hosts[HOST_COUNT];
 } debrid;
 typedef struct {
@@ -354,10 +361,17 @@ static void check_account(const char *key) {
     debrid.busy = false;
     pthread_mutex_unlock(&orbit.mutex);
 }
+static void add_to_account(void);
 static void *worker(void *unused) {
     (void)unused;
     pthread_mutex_lock(&orbit.mutex);
     while (!debrid.stop && !orbit.stop) {
+        if (debrid.adding) {
+            pthread_mutex_unlock(&orbit.mutex);
+            add_to_account();
+            pthread_mutex_lock(&orbit.mutex);
+            continue;
+        }
         if (!debrid.busy && debrid.connected && debrid.key[0] && time(NULL) >= debrid.next_check) {
             copy_text(debrid.pending_key, sizeof debrid.pending_key, debrid.key);
             debrid.busy = debrid.check = true;
@@ -420,6 +434,12 @@ cJSON *debrid_status(void) {
     cJSON_AddNumberToObject(o, "checkedAt", (double)debrid.checked);
     cJSON_AddNumberToObject(o, "retryAt", (double)debrid.retry_at);
     cJSON_AddNumberToObject(o, "revision", debrid.revision);
+    if (debrid.add_state && (debrid.adding || time(NULL) < debrid.add_finished + SUBMIT_GRACE)) {
+        cJSON *add = cJSON_AddObjectToObject(o, "addition");
+        cJSON_AddStringToObject(add, "releaseId", debrid.add_job.release.id);
+        cJSON_AddStringToObject(add, "state", debrid.add_state);
+        cJSON_AddStringToObject(add, "error", debrid.add_error);
+    }
     cJSON *hosts = cJSON_AddArrayToObject(o, "hosts");
     for (int i = 0; i < HOST_COUNT; i++) {
         cJSON *h = cJSON_CreateObject(); cJSON_AddStringToObject(h, "sourceId", host_sources[i]);
@@ -446,6 +466,7 @@ int debrid_action(const cJSON *input, char *err, size_t cap) {
     if (!strcmp(action, "connect") && !valid_key(key)) { copy_text(err, cap, "Enter a valid TorBox API key."); return 400; }
     pthread_mutex_lock(&orbit.mutex); int code = 202;
     if (!debrid.started || debrid.stop || orbit.stop) { code = 503; copy_text(err, cap, "TorBox integration is unavailable."); }
+    else if (debrid.adding) { code = 409; copy_text(err, cap, "Wait before checking TorBox again."); }
     else if (debrid.busy) { code = 409; copy_text(err, cap, "A TorBox account check is already running."); }
     else if (!strcmp(action, "disconnect")) {
         if (persist("", "")) { code = 503; copy_text(err, cap, "Could not remove the saved TorBox connection."); }
@@ -453,11 +474,13 @@ int debrid_action(const cJSON *input, char *err, size_t cap) {
             pause_jobs_locked();
             OPENSSL_cleanse(debrid.key, sizeof debrid.key); debrid.account[0] = debrid.error[0] = 0;
             debrid.connected = false; debrid.checked = 0; debrid.revision++;
+            debrid.add_state = NULL;
             if (state_save_locked()) { code = 503; copy_text(err, cap, "TorBox was disconnected, but download state could not be saved."); }
         }
     } else if (debrid.retry_at > time(NULL)) { code = 429; copy_text(err, cap, "Wait before checking TorBox again."); }
     else if (!strcmp(action, "refresh") && !debrid.key[0]) { code = 409; copy_text(err, cap, "Connect TorBox first."); }
     else {
+        if (!strcmp(action, "connect")) debrid.add_state = NULL;
         copy_text(debrid.pending_key, sizeof debrid.pending_key, !strcmp(action, "connect") ? key : debrid.key);
         debrid.busy = debrid.check = true; debrid.error[0] = 0;
         debrid.retry_at = time(NULL) + 10;
@@ -490,6 +513,35 @@ int debrid_prepare_locked(const Release *r, Job *job, char *err, size_t cap) {
     copy_text(job->debrid_account, sizeof job->debrid_account, debrid.account);
     job->debrid_id = job->debrid_file = -1; return 200;
 }
+int debrid_add(const char *release_id, char *err, size_t cap) {
+    pthread_mutex_lock(&orbit.mutex);
+    const Release *r = release_find(release_id);
+    int code;
+    if (!debrid.started || debrid.stop || orbit.stop) {
+        code = 503; copy_text(err, cap, "TorBox integration is unavailable.");
+    } else if (orbit.desktop) {
+        code = 409; copy_text(err, cap, "Desktop preview cannot download games. Connect to Orbit on your PS5.");
+    } else if (!r) {
+        code = 404; copy_text(err, cap, "Unknown curated release.");
+    } else if (!source_enabled_locked(r)) {
+        code = 409; copy_text(err, cap, "Enable this source and acknowledge the download notice in Sources first.");
+    } else if (debrid.adding) {
+        code = 409; copy_text(err, cap, "Wait before checking TorBox again.");
+    } else if ((code = debrid_prepare_locked(r, &debrid.add_job, err, cap)) == 200) {
+        Job *job = &debrid.add_job;
+        /* Preserve the reconciliation window if the previous create response was lost. */
+        if (!debrid.add_state || strcmp(source_url(&job->release), source_url(r)))
+            job->debrid_submitted = false;
+        job->release = *r;
+        debrid.add_error[0] = 0;
+        debrid.add_state = "pending";
+        debrid.adding = true;
+        pthread_cond_broadcast(&orbit.changed);
+        code = 202;
+    }
+    pthread_mutex_unlock(&orbit.mutex);
+    return code;
+}
 static cJSON *find_item(cJSON *reply, Job *job) {
     cJSON *data = cJSON_GetObjectItemCaseSensitive(reply, "data");
     if (!cJSON_IsArray(data)) return cJSON_IsObject(data) ? data : NULL;
@@ -501,7 +553,9 @@ static cJSON *find_item(cJSON *reply, Job *job) {
     }
     return NULL;
 }
-int debrid_resolve(Job *job, char *url, size_t url_cap, time_t *retry_at, char *err, size_t cap) {
+/* Both actions reconcile the account and share the persisted submission limit.
+ * A cloud-only request ends at a matching listing or a confirmed create. */
+static int resolve(Job *job, bool add_only, char *url, size_t url_cap, time_t *retry_at, char *err, size_t cap) {
     char key[KEY_CAP], path[2048]; int result = -1;
     pthread_mutex_lock(&orbit.mutex);
     bool account = debrid.connected && debrid.key[0] && !strcmp(job->debrid_account, debrid.account);
@@ -514,7 +568,17 @@ int debrid_resolve(Job *job, char *url, size_t url_cap, time_t *retry_at, char *
     snprintf(path, sizeof path, job->debrid_id >= 0 ? "/webdl/mylist?id=%lld&bypass_cache=true" : "/webdl/mylist?limit=1000&bypass_cache=true", (long long)job->debrid_id);
     cJSON *list = call(key, path, NULL, true, job, retry_at, err, cap, NULL);
     if (!list) { if (*retry_at > time(NULL)) result = 0; goto end; }
+    if (job->debrid_id < 0 && !cJSON_IsArray(cJSON_GetObjectItemCaseSensitive(list, "data"))) {
+        cJSON_Delete(list); copy_text(err, cap, "TorBox returned an invalid account response."); goto end;
+    }
     cJSON *item = find_item(list, job);
+    if (add_only && item) {
+        if (failed_state(json_text(item, "download_state")) || *json_text(item, "error"))
+            copy_text(err, cap, "TorBox could not prepare this file. Check its status in your TorBox account.");
+        else result = 2;
+        cJSON_Delete(list);
+        goto end;
+    }
     if (job->debrid_id < 0 && item) {
         int64_t id;
         if (identifier(item, "id", &id)) {
@@ -575,6 +639,7 @@ int debrid_resolve(Job *job, char *url, size_t url_cap, time_t *retry_at, char *
             if (!err[0]) copy_text(err, cap, "TorBox did not return a download identity. Retry to check the account.");
             goto end;
         }
+        if (add_only) { result = 1; goto end; }
         pthread_mutex_lock(&orbit.mutex); job->debrid_id = id; int rc = state_save_locked(); pthread_mutex_unlock(&orbit.mutex);
         if (rc) { copy_text(err, cap, "Could not save the TorBox download identity."); goto end; }
         *retry_at = time(NULL) + 5; result = 0; goto end;
@@ -632,4 +697,21 @@ end:
     OPENSSL_cleanse(key, sizeof key); OPENSSL_cleanse(path, sizeof path);
     if (result == 0 && *retry_at < time(NULL) + 5) *retry_at = time(NULL) + 5;
     return result;
+}
+int debrid_resolve(Job *job, char *url, size_t url_cap, time_t *retry_at, char *err, size_t cap) {
+    return resolve(job, false, url, url_cap, retry_at, err, cap);
+}
+static void add_to_account(void) {
+    char err[256] = {0};
+    time_t retry_at = 0;
+    int result = resolve(&debrid.add_job, true, NULL, 0, &retry_at, err, sizeof err);
+    pthread_mutex_lock(&orbit.mutex);
+    debrid.adding = false;
+    debrid.add_finished = time(NULL);
+    debrid.add_state = result == 2 ? "existing" : result == 1 ? "added" : "failed";
+    if (result <= 0) {
+        copy_text(debrid.add_error, sizeof debrid.add_error, err[0] ? err :
+                  result == 0 ? "TorBox rate limit reached. Wait before retrying." : "TorBox request stopped.");
+    }
+    pthread_mutex_unlock(&orbit.mutex);
 }

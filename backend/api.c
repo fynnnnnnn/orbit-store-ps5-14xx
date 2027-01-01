@@ -1001,6 +1001,12 @@ static enum MHD_Result route(struct MHD_Connection *c, const char *url, const ch
         }
         if (get && !strcmp(url, "/api/v1/debrid"))
             return json_response(c, 200, debrid_status());
+        if (post && !strcmp(url, "/api/v1/debrid/add")) {
+            char e[256] = {0};
+            int code = debrid_add(json_text(input, "releaseId"), e, sizeof e);
+            cJSON_Delete(input);
+            return code == 202 ? json_response(c, 202, debrid_status()) : error(c, (unsigned)code, e);
+        }
         if (post && !strcmp(url, "/api/v1/debrid")) {
             char e[256] = {0};
             int code = debrid_action(input, e, sizeof e);
